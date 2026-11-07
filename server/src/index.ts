@@ -1,0 +1,30 @@
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import { config } from "./config.js";
+import "./types.js";
+import { authRouter } from "./routes/auth.routes.js";
+import { reportsRouter } from "./routes/reports.routes.js";
+import { dispatchRouter } from "./routes/dispatch.routes.js";
+import { usersRouter } from "./routes/users.routes.js";
+import { notificationsRouter } from "./routes/notifications.routes.js";
+
+const app = express();
+app.use(helmet());
+app.use(cors({ origin: config.corsOrigins.length ? config.corsOrigins : true }));
+app.use(express.json({ limit: "1mb" }));
+
+app.get("/api/health", (_req, res) => res.json({ ok: true, service: "citysweep-api" }));
+app.use("/api/auth", authRouter);
+app.use("/api/reports", reportsRouter);
+app.use("/api", dispatchRouter);
+app.use("/api/admin", usersRouter);
+app.use("/api/notifications", notificationsRouter);
+
+// Central error handler (Express 5 forwards async errors here)
+app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error(err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
+app.listen(config.port, () => console.log(`CitySweep API on http://localhost:${config.port}`));

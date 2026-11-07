@@ -1,0 +1,59 @@
+.kpiGrid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+.stack { display: flex; flex-direction: column; gap: 24px; margin-top: 24px; }
+.cardHead { padding: 16px; height: 68px; display: flex; align-items: center; }
+.cardHead > * { flex: 1; }
+
+/* ---------- Table ---------- */
+.table { width: 100%; border-collapse: collapse; }
+.table th {
+  background: rgba(238, 242, 238, 0.5); text-align: left; padding: 10px 16px; height: 38px;
+  font-weight: 600; font-size: 12px; line-height: 18px; letter-spacing: 0.3px; text-transform: uppercase; color: var(--cs-muted);
+}
+.table td { border-top: 0.8px solid var(--cs-border); padding: 10px 16px; height: 57px; font-size: 13px; line-height: 19.5px; }
+.table tbody tr:hover { background: rgba(238, 242, 238, 0.35); }
+.reportCell { display: flex; align-items: center; gap: 10px; }
+.thumb { width: 36px; height: 36px; border-radius: var(--r-sm); object-fit: cover; }
+.reportId { font-family: var(--font-heading); font-weight: 600; }
+.muted { color: var(--cs-muted); }
+.actionCell { text-align: right; }
+.viewLink { font-weight: 600; color: var(--cs-green); }
+
+/* ---------- Heatmap preview ---------- */
+.mapCanvas {
+  position: relative; height: 160px; margin-top: 12px; overflow: hidden;
+  border: 0.8px solid var(--cs-border); border-radius: var(--r-lg);
+  background:
+    linear-gradient(180deg, rgba(46, 158, 91, 0.08) 0.6%, transparent 0.6%),
+    linear-gradient(90deg, rgba(46, 158, 91, 0.08) 0.12%, transparent 0.12%),
+    #dfe9e0;
+}
+.boundary { position: absolute; inset: 0; width: 100%; height: 100%; }
+.blob { position: absolute; width: 90px; height: 90px; border-radius: 50%; }
+.legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; line-height: 16.5px; color: var(--cs-muted); }
+.legendBar {
+  flex: 1; height: 8px; border-radius: var(--r-pill);
+  background: linear-gradient(90deg, #dcf3f1 0%, #fdf1de 33%, #fdeede 67%, #fbe6e6 100%);
+}
+
+/* ---------- Active routes ---------- */
+.routeList { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.routeRow {
+  display: flex; align-items: center; gap: 12px; padding: 10px;
+  border: 0.8px solid var(--cs-border); border-radius: var(--r-sm);
+}
+.routeRow:hover { background: rgba(238, 242, 238, 0.35); }
+.routeIcon {
+  width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--cs-green-soft); color: var(--cs-green);
+  display: grid; place-items: center; flex-shrink: 0;
+}
+.routeInfo { flex: 1; display: flex; flex-direction: column; }
+.routeId { font-family: var(--font-heading); font-weight: 600; font-size: 13px; line-height: 19.5px; }
+.routeDriver { font-size: 12px; line-height: 18px; color: var(--cs-muted); }
+.routeMeta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.routeStops { font-size: 11px; line-height: 16.5px; color: var(--cs-muted); }
+
+.actions { display: flex; gap: 12px; margin-top: 24px; flex-wrap: wrap; }
+
+@media (max-width: 1100px) {
+  .kpiGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

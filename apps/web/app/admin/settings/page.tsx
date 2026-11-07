@@ -1,0 +1,13 @@
+import { PageStub } from "@/components/ui/PageStub";
+
+export default function Page() {
+  return (
+    <PageStub
+      title="Profile & Settings"
+      figmaFrame="Admin / Profile & Settings"
+      todo={[
+        "Profile info, change password",
+      ]}
+    />
+  );
+}

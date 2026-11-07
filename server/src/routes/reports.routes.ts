@@ -1,0 +1,142 @@
+import { Router } from "express";
+import { z } from "zod";
+import { pool, query } from "../db.js";
+import { requireAuth, requireRole } from "../middleware/auth.js";
+import { classifyReport } from "../services/aiSeverity.js";
+import { logAudit, logStatusChange } from "../services/audit.js";
+
+export const reportsRouter = Router();
+reportsRouter.use(requireAuth);
+
+const createSchema = z.object({
+  clientUuid: z.string().uuid(), // id created on the phone when queued offline
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  category: z.enum(["uncollected", "illegal_dumping", "missed_schedule", "other"]),
+  description: z.string().max(2000).optional(),
+  landmark: z.string().max(255).optional(),
+  photoUrls: z.array(z.string().url()).min(1).max(5), // Figma: up to 5 photos
+  aiConsent: z.literal(true), // consent box required before submit (Ethical Considerations)
+});
+
+// POST /api/reports — Citizen submits (or offline queue syncs) a report
+reportsRouter.post("/", requireRole("citizen"), async (req, res) => {
+  const parsed = createSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const r = parsed.data;
+
+  // Idempotent: a retried sync returns the existing report instead of creating a duplicate.
+  const existing = await query(`SELECT report_id FROM tbl_waste_reports WHERE client_uuid = $1`, [r.clientUuid]);
+  if (existing.rows[0]) return res.status(200).json({ reportId: existing.rows[0].report_id, duplicateSync: true });
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      `INSERT INTO tbl_waste_reports
+         (citizen_id, location_geometry, category, description, landmark, client_uuid)
+       VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), $4, $5, $6, $7)
+       RETURNING report_id`,
+      [req.user!.userId, r.longitude, r.latitude, r.category, r.description ?? null, r.landmark ?? null, r.clientUuid],
+    );
+    const reportId = rows[0].report_id as string;
+    for (const url of r.photoUrls) {
+      await client.query(`INSERT INTO tbl_report_photos (report_id, photo_url) VALUES ($1, $2)`, [reportId, url]);
+    }
+    await client.query(
+      `INSERT INTO tbl_report_status_history (report_id, old_status, new_status, changed_by)
+       VALUES ($1, NULL, 'submitted', $2)`,
+      [reportId, req.user!.userId],
+    );
+    await client.query("COMMIT");
+
+    // Fire-and-forget: AI runs after sync and never blocks the citizen.
+    classifyReport(reportId).catch((e) => console.error("AI classification failed", e));
+    return res.status(201).json({ reportId });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// GET /api/reports/mine — Citizen's own reports (My Reports screen)
+reportsRouter.get("/mine", requireRole("citizen"), async (req, res) => {
+  const { rows } = await query(
+    `SELECT r.report_id, r.category, r.landmark, r.status, r.submitted_at,
+            (SELECT photo_url FROM tbl_report_photos p WHERE p.report_id = r.report_id
+              ORDER BY uploaded_at LIMIT 1) AS thumbnail_url
+       FROM tbl_waste_reports r
+      WHERE r.citizen_id = $1
+      ORDER BY r.submitted_at DESC`,
+    [req.user!.userId],
+  );
+  res.json(rows);
+});
+
+// GET /api/reports — Dispatcher list with filters (Waste Reports page)
+reportsRouter.get("/", requireRole("dispatcher", "admin"), async (req, res) => {
+  const status = typeof req.query.status === "string" ? req.query.status : null;
+  const { rows } = await query(
+    `SELECT report_id, category, landmark, status, ai_severity_level, ai_confidence_score,
+            dispatcher_verified_severity, submitted_at,
+            ST_Y(location_geometry) AS latitude, ST_X(location_geometry) AS longitude
+       FROM tbl_waste_reports
+      WHERE ($1::report_status IS NULL OR status = $1::report_status)
+      ORDER BY submitted_at DESC LIMIT 200`,
+    [status],
+  );
+  res.json(rows);
+});
+
+// PATCH /api/reports/:id/review — Dispatcher confirms/overrides severity and validates/rejects
+const reviewSchema = z.object({
+  verifiedSeverity: z.enum(["low", "medium", "high"]),
+  decision: z.enum(["validated", "rejected", "duplicate"]),
+  duplicateOf: z.string().uuid().optional(),
+});
+reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) => {
+  const parsed = reviewSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const { verifiedSeverity, decision, duplicateOf } = parsed.data;
+  if (decision === "duplicate" && !duplicateOf) return res.status(400).json({ error: "duplicateOf required" });
+
+  const current = await query(`SELECT status FROM tbl_waste_reports WHERE report_id = $1`, [req.params.id]);
+  if (!current.rows[0]) return res.status(404).json({ error: "Report not found" });
+
+  await query(
+    `UPDATE tbl_waste_reports
+        SET dispatcher_verified_severity = $2, status = $3, duplicate_of = $4, updated_at = NOW()
+      WHERE report_id = $1`,
+    [req.params.id, verifiedSeverity, decision, decision === "duplicate" ? duplicateOf : null],
+  );
+  await logStatusChange(req.params.id, current.rows[0].status, decision, req.user!.userId);
+  await logAudit(req.user!.userId, "status_change", "waste_report", req.params.id);
+  // TODO(team): insert a tbl_notifications row for the citizen ("Report #... is now Validated").
+  res.json({ ok: true });
+});
+
+// GET /api/reports/heatmap — validated + unresolved reports only (Data Needed section)
+reportsRouter.get("/heatmap", requireRole("dispatcher", "admin"), async (_req, res) => {
+  const { rows } = await query(
+    `SELECT ST_Y(location_geometry) AS lat, ST_X(location_geometry) AS lng,
+            COALESCE(dispatcher_verified_severity::text, ai_severity_level::text) AS severity
+       FROM tbl_waste_reports
+      WHERE status IN ('validated', 'assigned', 'in_progress')
+        AND submitted_at > NOW() - INTERVAL '30 days'`,
+  );
+  res.json(rows);
+});
+
+// GET /api/reports/clusters — PostGIS DBSCAN clustering (eps ≈ metres; Web Mercator is ~3% off at this latitude)
+reportsRouter.get("/clusters", requireRole("dispatcher"), async (req, res) => {
+  const epsMeters = Number(req.query.eps ?? 50);
+  const { rows } = await query(
+    `SELECT report_id, ST_ClusterDBSCAN(ST_Transform(location_geometry, 3857), eps := $1, minpoints := 1)
+              OVER () AS cluster_id
+       FROM tbl_waste_reports WHERE status = 'validated'`,
+    [epsMeters],
+  );
+  res.json(rows);
+});

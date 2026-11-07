@@ -1,0 +1,55 @@
+/* ============================================================
+   CitySweep design tokens — taken from the Figma file (CitySweep)
+   Change colors HERE, not inside components.
+   ============================================================ */
+:root {
+  /* Brand */
+  --cs-green: #2e9e5b;
+  --cs-green-soft: #e6f4ec;
+  --cs-green-12: rgba(46, 158, 91, 0.12);
+
+  /* Neutrals */
+  --cs-ink: #1f2a24;            /* headings / main text */
+  --cs-ink-80: rgba(31, 42, 36, 0.8);
+  --cs-muted: #64726b;          /* secondary text */
+  --cs-bg: #f7f9f7;             /* app background */
+  --cs-canvas: #e9ede9;         /* behind frames */
+  --cs-surface: #ffffff;        /* cards */
+  --cs-subtle: #eef2ee;         /* table header, chips */
+  --cs-border: #e2e8e2;
+  --cs-danger: #dc2626;
+
+  /* Status colors (StatusBadge) */
+  --st-submitted: #64748b;       --st-submitted-bg: #eef1f5;
+  --st-validation: #d97706;      --st-validation-bg: #fdf1de;
+  --st-validated: #0d9488;       --st-validated-bg: #dcf3f1;
+  --st-assigned: #6366f1;        --st-assigned-bg: #e9eafd;
+  --st-progress: #ea7317;        --st-progress-bg: #fdeede;
+  --st-resolved: #2e9e5b;        --st-resolved-bg: #e6f4ec;
+  --st-rejected: #dc2626;        --st-rejected-bg: #fbe6e6;
+
+  /* Radius */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 24px;
+  --r-pill: 9999px;
+
+  /* Fonts (loaded in app/layout.tsx) */
+  --font-heading: var(--font-poppins), "Poppins", system-ui, sans-serif;
+  --font-body: var(--font-inter), "Inter", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--cs-bg);
+  color: var(--cs-ink);
+  font-family: var(--font-body);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, h4 { font-family: var(--font-heading); margin: 0; color: var(--cs-ink); }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; cursor: pointer; }
+input, textarea, select { font: inherit; }

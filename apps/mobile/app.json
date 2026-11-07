@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "CitySweep",
+    "slug": "citysweep",
+    "scheme": "citysweep",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/logo.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/images/logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#f7f9f7"
+    },
+    "android": {
+      "package": "ph.edu.hau.citysweep",
+      "permissions": ["CAMERA", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]
+    },
+    "ios": {
+      "bundleIdentifier": "ph.edu.hau.citysweep"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-font",
+      [
+        "expo-camera",
+        { "cameraPermission": "CitySweep uses the camera to photograph waste for your report." }
+      ],
+      [
+        "expo-location",
+        { "locationWhenInUsePermission": "CitySweep uses your location to pin where the waste is." }
+      ]
+    ],
+    "experiments": { "typedRoutes": true }
+  }
+}
