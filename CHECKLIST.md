@@ -10,9 +10,9 @@ Requirement IDs refer to the manuscript (Table 2 functional, Table 3 non-functio
 - [ ] **18+ confirmation on Sign Up** — manuscript says only 18+ may register; Figma has no checkbox. *(Added in code; add it to Figma.)*
 - [ ] **AI consent checkbox before submit** — required by Ethical Considerations; not in Figma. *(Added on Review step in code; add it to Figma.)*
 - [ ] **tbl_notifications** needs `message` and `is_read` for the Alerts screen; **tbl_waste_reports** needs `client_uuid` for safe offline retries. *(Added in `schema.sql`; update Appendix H + ERD.)*
-- [ ] Category ENUM has `other`, but Figma only shows 3 chips. Add an "Other" chip or drop the value.
+- [ ] Category ENUM has `other`, but Figma only shows 3 chips. Add an "Other" chip or drop the value. *(Web Waste Reports filter now includes "Other" because the API can return it.)*
 - [ ] Admin sidebar labels in `apps/web/lib/nav.ts` are a guess — compare with Figma row 3.
-- [ ] **"Purok / Zone" filter** on Dispatcher / Waste Reports — no purok/zone column or boundary data in `schema.sql`. Either add purok polygons and derive it with `ST_Within`, or drop the dropdown. *(Mock data has a made-up `purok` field.)*
+- [x] **"Purok / Zone" filter** on Dispatcher / Waste Reports — **decision: dropped** (no purok/zone data in `schema.sql`). Dropdown and `purok` field removed from the web app.
 
 ---
 
@@ -73,22 +73,23 @@ Requirement IDs refer to the manuscript (Table 2 functional, Table 3 non-functio
 - [ ] Test on several Android screen sizes (Testing Procedures)
 
 ## 3. Dispatcher dashboard (`apps/web/app/dispatcher/`) — Figma row 2
-- [x] Sidebar + TopBar shell (collapse, switch to admin, role badge)
-- [x] Dashboard (47:1159) — KPIs, recent reports table, heatmap preview, active routes, quick actions *(mock data)*
-- [ ] Wire dashboard to the API (KPIs need a `/stats` endpoint)
-- [~] **Waste Reports** (48:1693) — table, search, category/severity/purok/date filters, status chips, ID sort, pagination, `?status=` from the URL *(mock data, filtered client-side)*. **Not done:** `GET /api/reports` wiring, row "⋮" menu actions
-- [ ] **Report Review** — photos, AI severity + confidence or "Unassessed", confirm/override, validate/reject/duplicate (Table 2: Validation, Severity Review, Duplicate Handling)
-- [ ] **Map & Heatmap** — Leaflet + OSM + leaflet.heat, clusters, boundary (load Leaflet with `next/dynamic`, `ssr:false`)
-- [ ] **Routes & Dispatch** — list, Create Route (cluster → ordered stops → route line), confirm modal, assign driver
-- [ ] **Drivers** page
-- [ ] Notifications, My Activity, Profile & Settings
-- [ ] Protect `/dispatcher` (redirect to `/login` without a dispatcher token)
+- [x] Sidebar + TopBar shell (collapse, role badge, logged-in user, working Log Out; the "switch" links were removed because roles are strict)
+- [x] Dashboard (47:1159) — KPIs, recent reports table, heatmap preview, active routes, quick actions
+- [x] Wire dashboard to the API (`GET /stats`, `/reports`, `/routes`). *Note: the API has no "reports this month" / "resolved this week", so those KPI cards are now "Reports Today" and "Resolved" (all-time). The dashboard heatmap preview is now a small non-interactive Leaflet map fed by `GET /reports/heatmap`. Recent-report thumbnails are a placeholder image because `GET /reports` returns no photo.*
+- [~] **Waste Reports** (48:1693) — wired to `GET /reports`; search, category/severity/date filters, status chips, sort by submitted date, pagination, `?status=` from the URL, all filtered client-side (so limited to the 200 newest reports; no server filters/pagination). Thumbnails are a placeholder (list has no photo); IDs shown as `#` + the last 6 chars of the uuid (full uuid still searchable). **Not done:** row "⋮" menu actions
+- [x] **Report Review** — photos, AI severity + confidence or "Unassessed", confirm/override, validate/reject/duplicate (Table 2: Validation, Severity Review, Duplicate Handling). Severity must be picked explicitly (no default), Reject/Duplicate ask for confirmation, and controls only show for submitted/under_validation/validated reports
+- [x] **Map & Heatmap** — Leaflet + OSM + leaflet.heat (`components/map/`, loaded with `next/dynamic` `ssr:false`), heat layer, DBSCAN clusters with eps presets (25/50/100/200 m) joined client-side to `GET /reports?status=validated`, cluster popup with "Create route from cluster". *No boundary polygon yet (see Setup).* Heatmap performance item below is still open.
+- [x] **Routes & Dispatch** — routes list with status filter, Create Route (pick validated reports, server orders stops, confirm dialog), route detail with map and Assign Driver (busy-driver warning). *Routes are straight-line estimates (no pgRouting road network loaded). Dispatchers see no per-stop details because there is no `GET /routes/:id`.*
+- [x] **Drivers** page — `GET /drivers` joined with `GET /routes` (Available / On route, link to active route). No per-stop progress available from the API.
+- [~] Notifications, My Activity, Profile & Settings — pages are still stubs. The top-bar bell now links to the Notifications page and shows an unread count from `GET /notifications` (polled every 60 s, hidden when 0, "50+" cap; the server only creates notifications for citizens, so staff normally see none).
+- [x] Protect `/dispatcher` (client-side `RoleGuard`: redirects to `/login` without a valid dispatcher session; strict roles, so admins cannot enter)
 - [ ] Heatmap/dashboard queries ≤ 3 s at 1,000 records / 50 concurrent requests (Table 3)
 
 ## 4. Admin console (`apps/web/app/admin/`) — Figma row 3
 - [x] Shell + routed placeholder pages
-- [ ] Dashboard, User Management (table, Suspend/Activate, create staff, roles), Audit Logs, Reports (restricted), Settings
-- [ ] Protect `/admin`
+- [x] User Management (search/filters, Suspend/Activate, change role, create staff) and Audit Logs (latest 200, filters)
+- [ ] Admin Dashboard, Reports (restricted), Settings — still stubs
+- [x] Protect `/admin` (client-side `RoleGuard`, admin only). *Only Users and Audit Logs are built; the other admin pages are placeholders.*
 
 ## 5. Driver PWA (`apps/web/app/driver/`) — Figma row 1 (right)
 - [x] Routed placeholder pages + web manifest

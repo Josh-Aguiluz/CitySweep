@@ -1,20 +1,49 @@
+"use client";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { ReportsQueue } from "@/components/reports/ReportsQueue";
 import { STATUS_CHIPS } from "@/components/reports/constants";
-import { mockWasteReports } from "@/lib/mock-data";
-import type { ReportStatus } from "@/lib/types";
+import { ErrorState, SkeletonRows } from "@/components/ui/AsyncState";
+import { Card } from "@/components/ui/Card";
+import { ApiError, getReports } from "@/lib/api";
+import { toReportRow } from "@/lib/mappers";
+import type { ReportStatus, WasteReportRow } from "@/lib/types";
 
 /**
- * Figma: "Dispatcher / Waste Reports" (node 48:1693). Uses mock data until the API is wired.
- * Accepts ?status=under_validation (or several: ?status=a&status=b) — the dashboard's
- * "Review Pending Reports" button links here that way.
+ * Figma: "Dispatcher / Waste Reports" (node 48:1693).
+ * Fetches the 200 newest reports once (GET /reports has no filters beyond ?status) and filters client-side.
+ * Accepts ?status=submitted (or several: ?status=a&status=b) for the initial status chips.
  */
-export default async function WasteReportsPage({ searchParams }: {
-  searchParams: Promise<{ status?: string | string[] }>;
-}) {
-  const { status } = await searchParams;
-  const initialStatuses = [status ?? []].flat()
+function WasteReports() {
+  const params = useSearchParams();
+  const initialStatuses = params.getAll("status")
     .filter((s): s is ReportStatus => (STATUS_CHIPS as string[]).includes(s));
+  const statusKey = initialStatuses.join(",");
 
-  // TODO(team): replace with GET /api/reports (lib/api.ts) once the server is running.
-  return <ReportsQueue reports={mockWasteReports} initialStatuses={initialStatuses} />;
+  const [rows, setRows] = useState<WasteReportRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    setRows(null);
+    getReports()
+      .then((data) => setRows(data.map(toReportRow)))
+      .catch((e: unknown) => setError(e instanceof ApiError ? e.message : "Could not load reports."));
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (error) return <Card><ErrorState message={error} onRetry={load} /></Card>;
+  if (!rows) return <Card flush><SkeletonRows rows={6} /></Card>;
+  // key: remount when the URL status changes so the chips re-initialise
+  return <ReportsQueue key={statusKey} reports={rows} initialStatuses={initialStatuses} />;
+}
+
+export default function WasteReportsPage() {
+  return (
+    <Suspense fallback={<Card flush><SkeletonRows rows={6} /></Card>}>
+      <WasteReports />
+    </Suspense>
+  );
 }

@@ -1,6 +1,10 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { LogOut, Menu, RefreshCw } from "lucide-react";
 import type { NavSection } from "@/lib/nav";
+import { logout } from "@/lib/api";
 import styles from "./shell.module.css";
 
 interface Props {
@@ -14,6 +18,12 @@ interface Props {
 }
 
 export function Sidebar({ nav, activeHref, roleLabel, user, switchTo, collapsed, onToggleCollapse }: Props) {
+  const router = useRouter();
+  async function onLogout() {
+    await logout();
+    router.replace("/login");
+  }
+
   return (
     <aside className={`${styles.sidebar} ${collapsed ? styles.collapsed : ""}`}>
       <div className={styles.brand}>
@@ -50,10 +60,9 @@ export function Sidebar({ nav, activeHref, roleLabel, user, switchTo, collapsed,
                 <div className={styles.userName}>{user.name}</div>
                 <span className={styles.roleBadge}>{roleLabel}</span>
               </div>
-              {/* TODO(team): clear token + redirect to /login */}
-              <Link href="/login" className={styles.logout}>
+              <button type="button" className={styles.logout} onClick={onLogout}>
                 <LogOut size={18} strokeWidth={1.8} /> Log Out
-              </Link>
+              </button>
             </>
           )}
         </div>

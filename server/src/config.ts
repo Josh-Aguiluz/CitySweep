@@ -20,4 +20,10 @@ export const config = {
     promptVersion: process.env.SEVERITY_PROMPT_VERSION ?? "CitySweep-Severity-Prompt-v1.0",
     timeoutMs: Number(process.env.AI_TIMEOUT_MS ?? 10000),
   },
+  // Report photos must live in this Supabase Storage bucket. While SUPABASE_URL is blank,
+  // POST /reports rejects every photo URL (see services/photoUrl.ts).
+  supabase: {
+    url: process.env.SUPABASE_URL ?? "",
+    bucket: process.env.SUPABASE_BUCKET || "report-photos",
+  },
 };

@@ -168,12 +168,6 @@ dispatchRouter.post("/routes/:id/assign", requireRole("dispatcher"), async (req,
   const body = assignSchema.safeParse(req.body);
   if (!routeId.success || !body.success) return res.status(400).json({ error: "Invalid route id or driverId" });
 
-  const driver = await query(
-    `SELECT 1 FROM tbl_users WHERE user_id = $1 AND user_role = 'driver' AND account_status = 'active'`,
-    [body.data.driverId],
-  );
-  if (!driver.rows[0]) return res.status(400).json({ error: "driverId is not an active driver" });
-
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -185,6 +179,24 @@ dispatchRouter.post("/routes/:id/assign", requireRole("dispatcher"), async (req,
     if (route.rows[0].status !== "draft") {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "Route is already dispatched or completed" });
+    }
+    // Lock the driver's row for the rest of the transaction: a suspension or a second assignment
+    // for the same driver has to wait, so neither can slip in between this check and the insert.
+    const driver = await client.query(
+      `SELECT 1 FROM tbl_users WHERE user_id = $1 AND user_role = 'driver' AND account_status = 'active' FOR UPDATE`,
+      [body.data.driverId],
+    );
+    if (!driver.rows[0]) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "driverId is not an active driver" });
+    }
+    const busy = await client.query(
+      `SELECT 1 FROM tbl_dispatch_assignments WHERE driver_id = $1 AND assignment_status <> 'completed' LIMIT 1`,
+      [body.data.driverId],
+    );
+    if (busy.rows[0]) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Driver already has an open route" });
     }
     const a = await client.query(
       `INSERT INTO tbl_dispatch_assignments (route_id, driver_id) VALUES ($1, $2) RETURNING assignment_id`,

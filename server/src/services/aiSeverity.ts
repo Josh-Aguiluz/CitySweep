@@ -11,6 +11,7 @@ import sharp from "sharp";
 import { z } from "zod";
 import { config } from "../config.js";
 import { query } from "../db.js";
+import { isAllowedPhotoUrl } from "./photoUrl.js";
 
 // TODO(team): replace with the FINAL severity guide agreed with the barangay (Appendix Q, Part A-1).
 const SEVERITY_PROMPT = `
@@ -73,6 +74,39 @@ export async function classifyImage(imageBytes: Buffer): Promise<AiResult> {
   }
 }
 
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB
+const PHOTO_TIMEOUT_MS = 10_000; // whole download: headers and body
+
+/**
+ * Downloads a report photo for classification. The URL is checked again here (stored rows may
+ * predate the bucket rule), redirects are refused so the request cannot be bounced to another
+ * host, and the download is capped in size and time. Throws on any violation.
+ */
+export async function downloadPhoto(photoUrl: string): Promise<Buffer> {
+  if (!isAllowedPhotoUrl(photoUrl)) throw new Error("photo_url_not_allowed");
+  const res = await fetch(photoUrl, { redirect: "error", signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
+  if (!res.ok || !res.body) throw new Error(`photo_fetch_failed_${res.status}`);
+  if (Number(res.headers.get("content-length") ?? 0) > MAX_PHOTO_BYTES) {
+    await res.body.cancel();
+    throw new Error("photo_too_large");
+  }
+  // Content-Length can be missing or wrong, so the body is also counted while it is read.
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_PHOTO_BYTES) {
+      await reader.cancel();
+      throw new Error("photo_too_large");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
 /** Called after a report is synced. Runs in the background; never blocks the citizen. */
 export async function classifyReport(reportId: string): Promise<void> {
   const photo = await query<{ photo_url: string }>(
@@ -82,8 +116,7 @@ export async function classifyReport(reportId: string): Promise<void> {
   let result: AiResult = { status: "unassessed", reason: "no_photo", ms: 0 };
   if (photo.rows[0]) {
     try {
-      const res = await fetch(photo.rows[0].photo_url);
-      result = await classifyImage(Buffer.from(await res.arrayBuffer()));
+      result = await classifyImage(await downloadPhoto(photo.rows[0].photo_url));
     } catch (err) {
       result = { status: "unassessed", reason: (err as Error).message, ms: 0 };
     }

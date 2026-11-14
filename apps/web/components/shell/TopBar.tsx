@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Bell, ChevronDown, Search } from "lucide-react";
 import styles from "./shell.module.css";
 
@@ -6,9 +7,10 @@ interface Props {
   viewLabel: string;
   user: { firstName: string; initial: string };
   unreadCount?: number;
+  notificationsHref: string;
 }
 
-export function TopBar({ title, viewLabel, user, unreadCount = 3 }: Props) {
+export function TopBar({ title, viewLabel, user, unreadCount = 0, notificationsHref }: Props) {
   return (
     <header className={styles.topbar}>
       <div className={styles.titleGroup}>
@@ -23,10 +25,14 @@ export function TopBar({ title, viewLabel, user, unreadCount = 3 }: Props) {
           <input placeholder="Search reports, routes, drivers…" />
         </label>
 
-        <button type="button" className={styles.iconBtn} aria-label="Notifications">
+        <Link
+          href={notificationsHref}
+          className={styles.iconBtn}
+          aria-label={unreadCount > 0 ? `Notifications, ${unreadCount >= 50 ? "50 or more" : unreadCount} unread` : "Notifications"}
+        >
           <Bell size={19} strokeWidth={1.8} />
-          {unreadCount > 0 && <span className={styles.badgeCount}>{unreadCount}</span>}
-        </button>
+          {unreadCount > 0 && <span className={styles.badgeCount}>{unreadCount >= 50 ? "50+" : unreadCount}</span>}
+        </Link>
 
         <button type="button" className={styles.userMenu}>
           <span className={styles.avatarSm}>{user.initial}</span>

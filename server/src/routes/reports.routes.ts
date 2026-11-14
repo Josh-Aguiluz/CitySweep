@@ -5,6 +5,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 import { classifyReport } from "../services/aiSeverity.js";
 import { logAudit, logStatusChange } from "../services/audit.js";
 import { notifyStatusChange } from "../services/notifications.js";
+import { isAllowedPhotoUrl } from "../services/photoUrl.js";
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
@@ -16,7 +17,11 @@ const createSchema = z.object({
   category: z.enum(["uncollected", "illegal_dumping", "missed_schedule", "other"]),
   description: z.string().max(2000).optional(),
   landmark: z.string().max(255).optional(),
-  photoUrls: z.array(z.string().url()).min(1).max(5), // Figma: up to 5 photos
+  // Figma: up to 5 photos. Only our Supabase Storage bucket is accepted (SSRF guard).
+  photoUrls: z
+    .array(z.string().url().refine(isAllowedPhotoUrl, "Photo URL must be in the report photos storage bucket"))
+    .min(1)
+    .max(5),
   aiConsent: z.literal(true), // consent box required before submit (Ethical Considerations)
 });
 
@@ -27,7 +32,11 @@ reportsRouter.post("/", requireRole("citizen"), async (req, res) => {
   const r = parsed.data;
 
   // Idempotent: a retried sync returns the existing report instead of creating a duplicate.
-  const existing = await query(`SELECT report_id FROM tbl_waste_reports WHERE client_uuid = $1`, [r.clientUuid]);
+  // Scoped to the caller, so another user's clientUuid never returns their report id.
+  const existing = await query(
+    `SELECT report_id FROM tbl_waste_reports WHERE client_uuid = $1 AND citizen_id = $2`,
+    [r.clientUuid, req.user!.userId],
+  );
   if (existing.rows[0]) return res.status(200).json({ reportId: existing.rows[0].report_id, duplicateSync: true });
 
   const client = await pool.connect();
@@ -37,9 +46,21 @@ reportsRouter.post("/", requireRole("citizen"), async (req, res) => {
       `INSERT INTO tbl_waste_reports
          (citizen_id, location_geometry, category, description, landmark, client_uuid)
        VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), $4, $5, $6, $7)
+       ON CONFLICT (client_uuid) DO NOTHING
        RETURNING report_id`,
       [req.user!.userId, r.longitude, r.latitude, r.category, r.description ?? null, r.landmark ?? null, r.clientUuid],
     );
+    if (!rows[0]) {
+      // The UNIQUE constraint on client_uuid stopped a second insert: either a concurrent retry of
+      // this same sync won the race (return that report), or the id belongs to another user (409).
+      await client.query("ROLLBACK");
+      const winner = await query(
+        `SELECT report_id FROM tbl_waste_reports WHERE client_uuid = $1 AND citizen_id = $2`,
+        [r.clientUuid, req.user!.userId],
+      );
+      if (winner.rows[0]) return res.status(200).json({ reportId: winner.rows[0].report_id, duplicateSync: true });
+      return res.status(409).json({ error: "clientUuid is already in use" });
+    }
     const reportId = rows[0].report_id as string;
     for (const url of r.photoUrls) {
       await client.query(`INSERT INTO tbl_report_photos (report_id, photo_url) VALUES ($1, $2)`, [reportId, url]);
@@ -104,20 +125,55 @@ reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) =
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const { verifiedSeverity, decision, duplicateOf } = parsed.data;
   if (decision === "duplicate" && !duplicateOf) return res.status(400).json({ error: "duplicateOf required" });
+  if (decision === "duplicate" && duplicateOf!.toLowerCase() === id.data.toLowerCase()) {
+    return res.status(400).json({ error: "A report cannot be a duplicate of itself" });
+  }
 
-  const current = await query(`SELECT status FROM tbl_waste_reports WHERE report_id = $1`, [req.params.id]);
-  if (!current.rows[0]) return res.status(404).json({ error: "Report not found" });
-
-  await query(
-    `UPDATE tbl_waste_reports
-        SET dispatcher_verified_severity = $2, status = $3, duplicate_of = $4, updated_at = NOW()
-      WHERE report_id = $1`,
-    [req.params.id, verifiedSeverity, decision, decision === "duplicate" ? duplicateOf : null],
-  );
-  await logStatusChange(String(req.params.id), current.rows[0].status, decision, req.user!.userId);
-  await logAudit(req.user!.userId, "status_change", "waste_report", String(req.params.id));
-  await notifyStatusChange(String(req.params.id), decision);
-  res.json({ ok: true });
+  // One transaction: the status update, history row, audit row and citizen notification
+  // are saved together or not at all.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const current = await client.query(`SELECT status FROM tbl_waste_reports WHERE report_id = $1 FOR UPDATE`, [
+      id.data,
+    ]);
+    const oldStatus = current.rows[0]?.status as string | undefined;
+    if (!oldStatus) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Report not found" });
+    }
+    // A report that is already with a driver, or collected, must not be reviewed again:
+    // it would undo dispatch state.
+    if (["assigned", "in_progress", "resolved"].includes(oldStatus)) {
+      await client.query("ROLLBACK");
+      return res
+        .status(409)
+        .json({ error: `Report is already ${oldStatus.replace("_", " ")} and can no longer be reviewed` });
+    }
+    if (decision === "duplicate") {
+      const original = await client.query(`SELECT 1 FROM tbl_waste_reports WHERE report_id = $1`, [duplicateOf]);
+      if (!original.rows[0]) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "duplicateOf report not found" });
+      }
+    }
+    await client.query(
+      `UPDATE tbl_waste_reports
+          SET dispatcher_verified_severity = $2, status = $3, duplicate_of = $4, updated_at = NOW()
+        WHERE report_id = $1`,
+      [id.data, verifiedSeverity, decision, decision === "duplicate" ? duplicateOf : null],
+    );
+    await logStatusChange(id.data, oldStatus, decision, req.user!.userId, client);
+    await logAudit(req.user!.userId, "status_change", "waste_report", id.data, client);
+    await notifyStatusChange(id.data, decision, client);
+    await client.query("COMMIT");
+    return res.json({ ok: true });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
 });
 
 // GET /api/reports/heatmap — validated + unresolved reports only (Data Needed section)

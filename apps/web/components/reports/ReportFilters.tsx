@@ -12,22 +12,20 @@ export interface ReportFilterValues {
   q: string;
   category: ReportCategory | "";
   severity: AiSeverity | "";
-  purok: string;
   from: string; // YYYY-MM-DD
   to: string;
 }
 
-export const EMPTY_FILTERS: ReportFilterValues = { q: "", category: "", severity: "", purok: "", from: "", to: "" };
+export const EMPTY_FILTERS: ReportFilterValues = { q: "", category: "", severity: "", from: "", to: "" };
 
-// Figma shows only these three categories (see CHECKLIST: "Other" chip decision)
-const CATEGORIES: ReportCategory[] = ["uncollected", "illegal_dumping", "missed_schedule"];
+// The server also returns category "other" (see CHECKLIST: "Other" chip decision)
+const CATEGORIES: ReportCategory[] = ["uncollected", "illegal_dumping", "missed_schedule", "other"];
 const SEVERITIES: AiSeverity[] = ["high", "medium", "low", "unassessed"];
 
 interface Props {
   draft: ReportFilterValues;
   onDraftChange: (next: ReportFilterValues) => void;
   onApply: () => void;
-  puroks: string[];
   statuses: ReportStatus[];
   onToggleStatus: (s: ReportStatus) => void;
 }
@@ -70,7 +68,7 @@ function DateField({ label, value, min, max, onChange }: {
 }
 
 /** Top card on "Dispatcher / Waste Reports": search, dropdowns, date range, Apply Filters, status chips. */
-export function ReportFilters({ draft, onDraftChange, onApply, puroks, statuses, onToggleStatus }: Props) {
+export function ReportFilters({ draft, onDraftChange, onApply, statuses, onToggleStatus }: Props) {
   const set = <K extends keyof ReportFilterValues>(key: K, value: ReportFilterValues[K]) =>
     onDraftChange({ ...draft, [key]: value });
 
@@ -98,11 +96,6 @@ export function ReportFilters({ draft, onDraftChange, onApply, puroks, statuses,
             label="Severity" width={100} value={draft.severity}
             onChange={(v) => set("severity", v as ReportFilterValues["severity"])}
             options={SEVERITIES.map((s) => ({ value: s, label: SEVERITY_LABEL[s] }))}
-          />
-          <Select
-            label="Purok / Zone" width={131} value={draft.purok}
-            onChange={(v) => set("purok", v)}
-            options={puroks.map((p) => ({ value: p, label: p }))}
           />
         </div>
 

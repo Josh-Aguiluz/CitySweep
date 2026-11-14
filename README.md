@@ -27,15 +27,15 @@ citysweep/
 │   └── web/                    ← DISPATCHER dashboard + ADMIN console + DRIVER PWA (Next.js) — Figma rows 2–3 + driver frames
 │       ├── app/                ← PAGES. Folder = URL
 │       │   ├── login/          /login (staff)
-│       │   ├── dispatcher/     /dispatcher (Dashboard — built), reports, map, routes, drivers, notifications, …
-│       │   ├── admin/          /admin, users, audit-logs, …
+│       │   ├── dispatcher/     /dispatcher (Dashboard, reports, map, routes, drivers — built; notifications, activity, settings still stubs)
+│       │   ├── admin/          /admin (users and audit-logs built; dashboard, reports, settings still stubs)
 │       │   ├── driver/         /driver (PWA), route, stops/[id]
 │       │   └── globals.css     ← COLORS & FONTS (CSS variables from Figma)
 │       ├── components/
 │       │   ├── shell/          Sidebar, TopBar, AppShell (the layout around every dashboard page)
 │       │   ├── ui/             Card, Button, StatusBadge, KpiCard, PageStub
 │       │   └── dashboard/      RecentReportsTable, HeatmapPreview, ActiveRoutesList
-│       └── lib/                api.ts, nav.ts (sidebar menu items), types.ts, mock-data.ts
+│       └── lib/                api.ts (session + typed wrappers), mappers.ts, nav.ts (sidebar menu items), types.ts
 │
 ├── server/                     ← BACKEND API (Node.js + Express + PostgreSQL/PostGIS)
 │   ├── db/schema.sql           ← all tables from Appendix H (Data Dictionary)
@@ -90,7 +90,7 @@ cp .env.example .env.local
 npm install
 npm run dev                   # http://localhost:3000  → /login, /dispatcher, /admin, /driver
 ```
-The dispatcher dashboard runs on mock data, so you can open `/dispatcher` without the server.
+The dispatcher and admin areas need the API running and a staff login (`/login`). The dashboard, Waste Reports and Report Review pages read live data from the server.
 
 ### 3. Mobile (citizen)
 ```bash

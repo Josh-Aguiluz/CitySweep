@@ -12,7 +12,7 @@ import styles from "./reports.module.css";
 export const effectiveSeverity = (r: WasteReportRow) => r.verifiedSeverity ?? r.aiSeverity ?? "unassessed";
 
 // Column widths from Figma (total 885px). table-layout: fixed scales them proportionally on wider screens.
-const COLS = [82, 77, 117, 93, 160, 108, 138, 110];
+const COLS = [82, 96, 117, 93, 160, 108, 138, 110];
 
 interface Props {
   rows: WasteReportRow[];       // current page
@@ -35,16 +35,16 @@ export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortD
           <thead>
             <tr>
               <th>Report</th>
-              <th aria-sort={sortDesc ? "descending" : "ascending"}>
-                <button type="button" className={styles.sortBtn} onClick={onToggleSort}>
-                  ID
-                  <ChevronDown size={13} className={sortDesc ? "" : styles.sortAsc} />
-                </button>
-              </th>
+              <th>ID</th>
               <th>Category</th>
               <th>Severity</th>
               <th>Landmark / Location</th>
-              <th>Submitted</th>
+              <th aria-sort={sortDesc ? "descending" : "ascending"}>
+                <button type="button" className={styles.sortBtn} onClick={onToggleSort}>
+                  Submitted
+                  <ChevronDown size={13} className={sortDesc ? "" : styles.sortAsc} />
+                </button>
+              </th>
               <th>Status</th>
               <th className={styles.right}>Actions</th>
             </tr>
@@ -56,7 +56,7 @@ export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortD
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={r.thumbnailUrl} alt="" className={styles.thumb} />
                 </td>
-                <td className={styles.reportId}>#{r.id}</td>
+                <td className={styles.reportId}>{r.label}</td>
                 <td>{CATEGORY_LABEL[r.category]}</td>
                 <td>{SEVERITY_LABEL[effectiveSeverity(r)]}</td>
                 <td className={styles.muted}>{r.landmark ?? "—"}</td>
@@ -66,7 +66,7 @@ export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortD
                   <div className={styles.actions}>
                     <Link href={`/dispatcher/reports/${r.id}`} className={styles.viewBtn}>View</Link>
                     {/* TODO(team): row menu (Validate / Reject / Mark duplicate) once PATCH /reports/:id/review is wired */}
-                    <button type="button" className={styles.moreBtn} aria-label={`More actions for #${r.id}`}>
+                    <button type="button" className={styles.moreBtn} aria-label={`More actions for ${r.label}`}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src="/icons/more-vertical.svg" alt="" width={16} height={16} />
                     </button>

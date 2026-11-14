@@ -23,7 +23,7 @@ export function RecentReportsTable({ rows }: { rows: WasteReportRow[] }) {
               <div className={styles.reportCell}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={r.thumbnailUrl} alt="" className={styles.thumb} />
-                <span className={styles.reportId}>#{r.id}</span>
+                <span className={styles.reportId}>{r.label}</span>
               </div>
             </td>
             <td>{CATEGORY_LABEL[r.category]}</td>

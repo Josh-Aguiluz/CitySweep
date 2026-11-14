@@ -19,20 +19,12 @@
 .viewLink { font-weight: 600; color: var(--cs-green); }
 
 /* ---------- Heatmap preview ---------- */
-.mapCanvas {
-  position: relative; height: 160px; margin-top: 12px; overflow: hidden;
-  border: 0.8px solid var(--cs-border); border-radius: var(--r-lg);
-  background:
-    linear-gradient(180deg, rgba(46, 158, 91, 0.08) 0.6%, transparent 0.6%),
-    linear-gradient(90deg, rgba(46, 158, 91, 0.08) 0.12%, transparent 0.12%),
-    #dfe9e0;
-}
-.boundary { position: absolute; inset: 0; width: 100%; height: 100%; }
-.blob { position: absolute; width: 90px; height: 90px; border-radius: 50%; }
+.mapPreview { margin-top: 12px; border: 0.8px solid var(--cs-border); border-radius: var(--r-lg); overflow: hidden; }
+.inlineMsg { margin: 12px 0 0; font-size: 13px; color: var(--cs-muted); }
 .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; line-height: 16.5px; color: var(--cs-muted); }
 .legendBar {
   flex: 1; height: 8px; border-radius: var(--r-pill);
-  background: linear-gradient(90deg, #dcf3f1 0%, #fdf1de 33%, #fdeede 67%, #fbe6e6 100%);
+  background: linear-gradient(90deg, #2e9e5b, #d97706, #ea7317, #dc2626);
 }
 
 /* ---------- Active routes ---------- */

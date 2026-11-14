@@ -1,0 +1,11 @@
+.popup { min-width: 180px; font-family: var(--font-body); font-size: 13px; color: var(--cs-ink); }
+.popupTitle { font-family: var(--font-heading); font-weight: 700; font-size: 14px; margin-bottom: 4px; }
+.popupMeta { color: var(--cs-muted); margin-bottom: 6px; }
+.members { display: flex; flex-wrap: wrap; gap: 4px 8px; max-height: 96px; overflow-y: auto; margin-bottom: 8px; }
+.member { color: var(--cs-green); font-weight: 600; }
+.member:hover { text-decoration: underline; }
+.popupBtn {
+  display: inline-block; padding: 6px 10px; border-radius: var(--r-sm); background: var(--cs-green);
+  color: #fff !important; font-family: var(--font-heading); font-weight: 600; font-size: 12.5px;
+}
+.popupNote { margin-top: 6px; color: var(--cs-muted); font-size: 12px; }

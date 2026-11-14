@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Lock, Mail } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { login, setToken } from "@/lib/api";
+import { clearSession, getToken, getUser, isTokenExpired, login, setSession } from "@/lib/api";
 import styles from "./login.module.css";
 
 const HOME_BY_ROLE: Record<string, string> = { dispatcher: "/dispatcher", admin: "/admin", driver: "/driver" };
@@ -18,6 +18,14 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // Already signed in with a valid session? Skip the form.
+  useEffect(() => {
+    const t = getToken();
+    const u = getUser();
+    if (t && u && !isTokenExpired(t) && HOME_BY_ROLE[u.role]) router.replace(HOME_BY_ROLE[u.role]);
+    else if (t) clearSession();
+  }, [router]);
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -25,8 +33,8 @@ export default function LoginPage() {
     try {
       const res = await login(identifier, password);
       if (res.user.role === "citizen") throw new Error("Citizens use the CitySweep mobile app.");
-      setToken(res.token);
-      router.push(HOME_BY_ROLE[res.user.role] ?? "/");
+      setSession(res.token, res.user);
+      router.replace(HOME_BY_ROLE[res.user.role] ?? "/");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -61,9 +69,6 @@ export default function LoginPage() {
         <div style={{ marginTop: 20 }}>
           <Button type="submit" block>{loading ? "Signing in…" : "Log In"}</Button>
         </div>
-        <p className={styles.hint}>
-          Demo without the server: <a href="/dispatcher">Dispatcher</a> · <a href="/admin">Admin</a> · <a href="/driver">Driver</a>
-        </p>
       </form>
     </div>
   );
