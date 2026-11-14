@@ -40,14 +40,14 @@ Requirement IDs refer to the manuscript (Table 2 functional, Table 3 non-functio
 - [~] AI severity service — Gemini call, 10 s timeout, JSON validation, EXIF strip, falls back to `unassessed`. **Finalize the prompt** with the approved severity guide (Appendix Q A-1); log response times for the accuracy test
 - [x] Admin: list users, suspend/activate, audit log list
 - [x] Notifications: list + mark read
-- [ ] `GET /reports/:id` (detail + photos + status history) — needed by mobile and dispatcher detail pages
-- [ ] Create notifications on every status change (citizen "Ticket Status Updates")
-- [ ] **Route generation** — order stops (verified severity → AI severity → unassessed last; ties by waiting time), `pgr_dijkstra` between consecutive stops, save LINESTRING + km
-- [ ] Assign driver (`tbl_dispatch_assignments`), driver stop updates, auto-resolve reports when collected
-- [ ] Admin: create staff accounts, change roles
+- [x] `GET /reports/:id` (detail + photos + status history) — needed by mobile and dispatcher detail pages
+- [x] Create notifications on every status change (citizen "Ticket Status Updates")
+- [~] **Route generation** — order stops (verified severity → AI severity → unassessed last; ties by waiting time), `pgr_dijkstra` between consecutive stops, save LINESTRING + km
+- [x] Assign driver (`tbl_dispatch_assignments`), driver stop updates, auto-resolve reports when collected
+- [x] Admin: create staff accounts, change roles
 - [ ] Reject reports outside the barangay boundary (`ST_Within`)
-- [ ] Token refresh / logout strategy; HTTPS in deployment
-- [ ] Postman collection for all endpoints (Testing Procedures)
+- [~] Token refresh / logout strategy (done, stateless); HTTPS in deployment still to do
+- [x] Postman collection for all endpoints (Testing Procedures)
 
 ## 2. Citizen mobile app (`apps/mobile/`) — Figma row 1 (left)
 - [x] Login (Figma 18:6)

@@ -65,6 +65,26 @@ authRouter.post("/login", authLimiter, async (req, res) => {
   return res.json({ token: signToken(user), user: { ...user, fullName: row.full_name } });
 });
 
+// POST /api/auth/refresh — design choice: stateless sliding session. A still-valid access token
+// is exchanged for a fresh one (client should call this before expiry). Role and account status
+// are re-read from the DB so suspensions/role changes take effect at the next refresh.
+authRouter.post("/refresh", requireAuth, async (req, res) => {
+  const { rows } = await query<{ user_role: UserRole; account_status: string }>(
+    `SELECT user_role, account_status FROM tbl_users WHERE user_id = $1`,
+    [req.user!.userId],
+  );
+  if (!rows[0] || rows[0].account_status !== "active") return res.status(403).json({ error: "Account is not active" });
+  const user = { userId: req.user!.userId, role: rows[0].user_role };
+  return res.json({ token: signToken(user), user });
+});
+
+// POST /api/auth/logout — tokens are stateless JWTs with a short expiry, so there is no server-side
+// revocation list; the client discards the token. We only write the audit log entry.
+authRouter.post("/logout", requireAuth, async (req, res) => {
+  await logAudit(req.user!.userId, "logout", "user", req.user!.userId);
+  res.json({ ok: true });
+});
+
 // GET /api/auth/me
 authRouter.get("/me", requireAuth, async (req, res) => {
   const { rows } = await query(

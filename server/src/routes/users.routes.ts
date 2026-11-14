@@ -1,4 +1,6 @@
 import { Router } from "express";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
 import { query } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { logAudit } from "../services/audit.js";
@@ -21,6 +23,9 @@ usersRouter.patch("/users/:id/status", async (req, res) => {
   if (!["active", "suspended", "deactivated"].includes(status)) {
     return res.status(400).json({ error: "Invalid status" });
   }
+  if (req.params.id === req.user!.userId && status !== "active") {
+    return res.status(403).json({ error: "You cannot suspend or deactivate your own account" });
+  }
   await query(`UPDATE tbl_users SET account_status = $2, updated_at = NOW() WHERE user_id = $1`, [
     req.params.id,
     status,
@@ -29,7 +34,47 @@ usersRouter.patch("/users/:id/status", async (req, res) => {
   res.json({ ok: true });
 });
 
-// TODO(team): POST /users (create dispatcher/driver accounts), PATCH /users/:id/role
+// POST /api/admin/users — create dispatcher / driver / admin accounts (citizens self-register)
+const createStaffSchema = z.object({
+  fullName: z.string().min(2).max(100),
+  email: z.string().email().max(100),
+  contactNumber: z.string().max(20).optional(),
+  password: z.string().min(8),
+  role: z.enum(["dispatcher", "driver", "admin"]),
+});
+usersRouter.post("/users", async (req, res) => {
+  const parsed = createStaffSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const { fullName, email, contactNumber, password, role } = parsed.data;
+  try {
+    const { rows } = await query<{ user_id: string }>(
+      `INSERT INTO tbl_users (full_name, email, contact_number, password_hash, user_role)
+       VALUES ($1, $2, $3, $4, $5) RETURNING user_id`,
+      [fullName, email.toLowerCase(), contactNumber ?? null, await bcrypt.hash(password, 10), role],
+    );
+    await logAudit(req.user!.userId, `user_created_${role}`, "user", rows[0].user_id);
+    return res.status(201).json({ userId: rows[0].user_id });
+  } catch (err: any) {
+    if (err.code === "23505") return res.status(409).json({ error: "Email already registered" });
+    throw err;
+  }
+});
+
+// PATCH /api/admin/users/:id/role — an admin cannot change their own role (no self-demotion)
+usersRouter.patch("/users/:id/role", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  const role = z.enum(["citizen", "dispatcher", "driver", "admin"]).safeParse(req.body?.role);
+  if (!id.success || !role.success) return res.status(400).json({ error: "Invalid user id or role" });
+  if (id.data === req.user!.userId) return res.status(403).json({ error: "You cannot change your own role" });
+
+  const { rowCount } = await query(`UPDATE tbl_users SET user_role = $2, updated_at = NOW() WHERE user_id = $1`, [
+    id.data,
+    role.data,
+  ]);
+  if (!rowCount) return res.status(404).json({ error: "User not found" });
+  await logAudit(req.user!.userId, `role_changed_${role.data}`, "user", id.data);
+  res.json({ ok: true });
+});
 
 usersRouter.get("/audit-logs", async (_req, res) => {
   const { rows } = await query(

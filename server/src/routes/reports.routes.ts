@@ -4,6 +4,7 @@ import { pool, query } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { classifyReport } from "../services/aiSeverity.js";
 import { logAudit, logStatusChange } from "../services/audit.js";
+import { notifyStatusChange } from "../services/notifications.js";
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
@@ -111,9 +112,9 @@ reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) =
       WHERE report_id = $1`,
     [req.params.id, verifiedSeverity, decision, decision === "duplicate" ? duplicateOf : null],
   );
-  await logStatusChange(req.params.id, current.rows[0].status, decision, req.user!.userId);
-  await logAudit(req.user!.userId, "status_change", "waste_report", req.params.id);
-  // TODO(team): insert a tbl_notifications row for the citizen ("Report #... is now Validated").
+  await logStatusChange(String(req.params.id), current.rows[0].status, decision, req.user!.userId);
+  await logAudit(req.user!.userId, "status_change", "waste_report", String(req.params.id));
+  await notifyStatusChange(String(req.params.id), decision);
   res.json({ ok: true });
 });
 
@@ -139,4 +140,36 @@ reportsRouter.get("/clusters", requireRole("dispatcher"), async (req, res) => {
     [epsMeters],
   );
   res.json(rows);
+});
+
+// GET /api/reports/:id — detail with photos + status history.
+// Access: the owning citizen, dispatchers and admins. Others get 404 (don't reveal existence).
+// Declared last so it does not shadow /mine, /heatmap and /clusters.
+reportsRouter.get("/:id", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: "Invalid report id" });
+
+  const { rows } = await query(
+    `SELECT report_id, citizen_id, category, description, landmark, status, duplicate_of,
+            ai_severity_level, ai_confidence_score, dispatcher_verified_severity,
+            submitted_at, updated_at,
+            ST_Y(location_geometry) AS latitude, ST_X(location_geometry) AS longitude
+       FROM tbl_waste_reports WHERE report_id = $1`,
+    [id.data],
+  );
+  const report = rows[0];
+  const role = req.user!.role;
+  const allowed = report && (role === "dispatcher" || role === "admin" || report.citizen_id === req.user!.userId);
+  if (!allowed) return res.status(404).json({ error: "Report not found" });
+
+  const [photos, history] = await Promise.all([
+    query(`SELECT photo_id, photo_url, uploaded_at FROM tbl_report_photos WHERE report_id = $1 ORDER BY uploaded_at`, [id.data]),
+    query(
+      `SELECT h.history_id, h.old_status, h.new_status, h.changed_at, u.full_name AS changed_by_name
+         FROM tbl_report_status_history h JOIN tbl_users u ON u.user_id = h.changed_by
+        WHERE h.report_id = $1 ORDER BY h.changed_at`,
+      [id.data],
+    ),
+  ]);
+  res.json({ ...report, photos: photos.rows, statusHistory: history.rows });
 });
