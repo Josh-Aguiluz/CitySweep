@@ -1,4 +1,20 @@
+// SPDX-License-Identifier: HAU
 import AsyncStorage from "@react-native-async-storage/async-storage";
+
+/**
+ * Error galing sa server (may HTTP status). Kailangan ito ng offline queue para malaman kung
+ * "walang net lang" (walang status, uulitin mamaya) or talagang ni-reject ng server (4xx).
+ */
+export class ApiError extends Error {
+  status: number;
+  body: unknown;
+  constructor(message: string, status: number, body: unknown = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:4000/api";
 const TOKEN_KEY = "cs_token";
@@ -20,7 +36,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error ?? `Request failed (${res.status})`);
+    // Minsan object yung error (validation details), kaya string lang ang ginagamit na message.
+    const message = typeof body.error === "string" ? body.error : `Request failed (${res.status})`;
+    throw new ApiError(message, res.status, body);
   }
   return res.json() as Promise<T>;
 }

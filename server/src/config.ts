@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: HAU
 import "dotenv/config";
 
 function required(name: string, fallback?: string): string {
@@ -25,5 +26,7 @@ export const config = {
   supabase: {
     url: process.env.SUPABASE_URL ?? "",
     bucket: process.env.SUPABASE_BUCKET || "report-photos",
+    // Server-only to. Huwag na huwag ipapasa sa mobile app or sa kahit anong response.
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
   },
 };

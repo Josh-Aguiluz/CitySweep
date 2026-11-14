@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: HAU
 import { useState } from "react";
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router, type Href } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import NetInfo from "@react-native-community/netinfo";
@@ -7,7 +8,7 @@ import { Check, Info, MapPin, Send } from "lucide-react-native";
 import { StepHeader } from "@/components/StepHeader";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { useReportDraft } from "@/lib/ReportDraftContext";
-import { enqueueReport, flushQueue } from "@/lib/offlineQueue";
+import { enqueueReport, flushQueue, getQueue } from "@/lib/offlineQueue";
 import { CATEGORY_LABEL } from "@/lib/types";
 import { colors, fonts, radius } from "@/theme";
 
@@ -30,16 +31,30 @@ export default function ReviewStep() {
 
   async function submit() {
     setSubmitting(true);
-    await enqueueReport(draft); // always save locally first — never lose a report
+    const { clientUuid } = draft;
+    try {
+      await enqueueReport(draft); // always save locally first — never lose a report
+    } catch {
+      // Hindi na-save sa phone (hal. puno na yung storage). Wag i-reset yung draft para hindi mawala.
+      setSubmitting(false);
+      Alert.alert("Could not save the report", "Please free up some space on your phone and try again.");
+      return;
+    }
+
+    // Kung ano talaga ang nangyari sa report NA ITO (hindi sa buong queue):
+    // submitted = wala na sa queue, ibig sabihin na-upload yung photos at na-create yung report
+    // failed    = may net pero may pumalya (naka-save pa rin sa phone)
+    // offline   = walang net, naka-queue lang muna
+    let result: "submitted" | "offline" | "failed" = "offline";
     const net = await NetInfo.fetch();
-    let synced = false;
-    if (net.isConnected) {
-      const { left } = await flushQueue();
-      synced = left === 0;
+    if (net.isConnected && net.isInternetReachable !== false) {
+      await flushQueue().catch(() => undefined);
+      const mine = (await getQueue()).find((q) => q.clientUuid === clientUuid);
+      result = !mine ? "submitted" : mine.status === "failed" ? "failed" : "offline";
     }
     reset();
     setSubmitting(false);
-    router.replace(synced ? "/report/success" : "/report/success?offline=1");
+    router.replace({ pathname: "/report/success", params: { result } });
   }
 
   return (

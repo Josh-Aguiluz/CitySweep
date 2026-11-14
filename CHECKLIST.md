@@ -63,7 +63,7 @@ Requirement IDs refer to the manuscript (Table 2 functional, Table 3 non-functio
 - [x] Notifications (23:495)
 - [x] Profile (24:641) + Log Out
 - [~] Report detail (39:7) — header + summary only; **status timeline, map, photo carousel not built**
-- [~] Offline queue (`offlineQueue.ts`) — save/flush/auto-sync on reconnect done; **Supabase photo upload not built** (until then every report ends as "Saved Offline")
+- [x] Offline queue (`offlineQueue.ts`) — save/flush/auto-sync on reconnect + photo upload: compress → signed upload URL (`POST /reports/photo-upload-url`) → direct upload to the private bucket → `POST /reports` with storage paths; per-report queued / syncing / failed status on the result screen. *(Type-checked only: **not yet run on a phone or against the real bucket** — cover it in the section 6 offline test.)*
 - [ ] Replace all mock data with API calls (Home, My Reports, Alerts, Profile)
 - [ ] Remember login (auto-redirect if a token is saved); remove the dev "empty login" shortcut before UAT
 - [ ] Edit Profile, Change Password, Data Privacy Notice, Help / How It Works screens

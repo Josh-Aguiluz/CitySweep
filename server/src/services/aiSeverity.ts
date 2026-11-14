@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: HAU
 /**
  * AI severity classification (manuscript: Design of Software, AI Image Classification).
  *
@@ -11,7 +12,8 @@ import sharp from "sharp";
 import { z } from "zod";
 import { config } from "../config.js";
 import { query } from "../db.js";
-import { isAllowedPhotoUrl } from "./photoUrl.js";
+import { isAllowedPhotoUrl, isStoragePhotoPath } from "./photoUrl.js";
+import { storageAuthHeaders, storageObjectUrl } from "./storage.js";
 
 // TODO(team): replace with the FINAL severity guide agreed with the barangay (Appendix Q, Part A-1).
 const SEVERITY_PROMPT = `
@@ -83,8 +85,17 @@ const PHOTO_TIMEOUT_MS = 10_000; // whole download: headers and body
  * host, and the download is capped in size and time. Throws on any violation.
  */
 export async function downloadPhoto(photoUrl: string): Promise<Buffer> {
-  if (!isAllowedPhotoUrl(photoUrl)) throw new Error("photo_url_not_allowed");
-  const res = await fetch(photoUrl, { redirect: "error", signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
+  let target = photoUrl;
+  let headers: Record<string, string> | undefined;
+  if (isStoragePhotoPath(photoUrl)) {
+    // Bagong format: storage path sa private bucket, kaya kailangan ng service role key pang-download.
+    // Tayo mismo ang bumubuo ng URL mula sa SUPABASE_URL, kaya hindi ito pwedeng mapunta sa ibang host.
+    target = storageObjectUrl(photoUrl); // nagta-throw kapag walang storage config (fail closed)
+    headers = storageAuthHeaders();
+  } else if (!isAllowedPhotoUrl(photoUrl)) {
+    throw new Error("photo_url_not_allowed");
+  }
+  const res = await fetch(target, { headers, redirect: "error", signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
   if (!res.ok || !res.body) throw new Error(`photo_fetch_failed_${res.status}`);
   if (Number(res.headers.get("content-length") ?? 0) > MAX_PHOTO_BYTES) {
     await res.body.cancel();

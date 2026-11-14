@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: HAU
 // Keep in sync with server/src/types.ts
 export type ReportCategory = "uncollected" | "illegal_dumping" | "missed_schedule" | "other";
 export type ReportStatus =
@@ -38,4 +39,23 @@ export interface ReportDraft {
   landmark?: string;
   aiConsent: boolean;
   createdAt: string;
+}
+
+/**
+ * Status ng isang report habang nasa offline queue:
+ * - queued  = naka-save sa phone, naghihintay ng internet (or uulitin mamaya)
+ * - syncing = kasalukuyang ina-upload yung photos / sine-send yung report
+ * - failed  = ni-reject ng server or may problema sa photo; naka-save pa rin, pwedeng i-retry
+ */
+export type QueueStatus = "queued" | "syncing" | "failed";
+
+/** Isang item sa offline queue: yung payload + local photo URIs + clientUuid, plus sync progress. */
+export interface QueuedReport {
+  clientUuid: string; // same id na ipinapasa sa server, kaya safe mag-retry (idempotent)
+  draft: ReportDraft; // payload; draft.photos = local file URIs
+  uploadedPaths: (string | null)[]; // storage path per photo; null = hindi pa na-upload
+  status: QueueStatus;
+  lastError?: string;
+  attempts: number;
+  queuedAt: string; // ISO
 }
