@@ -19,18 +19,21 @@ usersRouter.get("/users", async (_req, res) => {
 
 // PATCH /api/admin/users/:id/status — Suspend / Activate buttons in the admin table
 usersRouter.patch("/users/:id/status", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: "Invalid user id" });
   const status = req.body?.status;
   if (!["active", "suspended", "deactivated"].includes(status)) {
     return res.status(400).json({ error: "Invalid status" });
   }
-  if (req.params.id === req.user!.userId && status !== "active") {
+  if (id.data.toLowerCase() === req.user!.userId.toLowerCase() && status !== "active") {
     return res.status(403).json({ error: "You cannot suspend or deactivate your own account" });
   }
-  await query(`UPDATE tbl_users SET account_status = $2, updated_at = NOW() WHERE user_id = $1`, [
-    req.params.id,
+  const { rowCount } = await query(`UPDATE tbl_users SET account_status = $2, updated_at = NOW() WHERE user_id = $1`, [
+    id.data,
     status,
   ]);
-  await logAudit(req.user!.userId, `user_${status}`, "user", req.params.id);
+  if (!rowCount) return res.status(404).json({ error: "User not found" });
+  await logAudit(req.user!.userId, `user_${status}`, "user", id.data);
   res.json({ ok: true });
 });
 
@@ -65,7 +68,9 @@ usersRouter.patch("/users/:id/role", async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   const role = z.enum(["citizen", "dispatcher", "driver", "admin"]).safeParse(req.body?.role);
   if (!id.success || !role.success) return res.status(400).json({ error: "Invalid user id or role" });
-  if (id.data === req.user!.userId) return res.status(403).json({ error: "You cannot change your own role" });
+  if (id.data.toLowerCase() === req.user!.userId.toLowerCase()) {
+    return res.status(403).json({ error: "You cannot change your own role" });
+  }
 
   const { rowCount } = await query(`UPDATE tbl_users SET user_role = $2, updated_at = NOW() WHERE user_id = $1`, [
     id.data,

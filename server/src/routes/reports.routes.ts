@@ -98,6 +98,8 @@ const reviewSchema = z.object({
   duplicateOf: z.string().uuid().optional(),
 });
 reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: "Invalid report id" });
   const parsed = reviewSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const { verifiedSeverity, decision, duplicateOf } = parsed.data;

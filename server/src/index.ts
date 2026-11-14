@@ -23,6 +23,11 @@ app.use("/api/notifications", notificationsRouter);
 
 // Central error handler (Express 5 forwards async errors here)
 app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  // Client errors (e.g. malformed JSON from body-parser) carry a 4xx status; pass them through
+  const status = (err as { status?: unknown }).status;
+  if (typeof status === "number" && status >= 400 && status < 500) {
+    return res.status(status).json({ error: "Bad request" });
+  }
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
 });
