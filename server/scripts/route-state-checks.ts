@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: HAU
 /**
- * Mga check para sa route state machine (delete draft route, remove stop, skip tapos re-route).
+ * Mga check para sa route state machine (delete draft route, remove stop, skip tapos re-route),
+ * kasama yung mga race fix (sabay na create ng route, sabay na collect ng huling dalawang stop).
  *
  * Usage (mula sa server/ folder, habang tumatakbo yung dev server sa kabilang terminal):
  *   npm run check:routes
@@ -162,6 +163,83 @@ try {
     "5. last stop of a draft: remove 409, delete the route 200",
     lastStop.status === 409 && del3.status === 200,
     `remove ${lastStop.status}, delete ${del3.status}`,
+  );
+
+  // ---------- Check 6: sabay na dalawang POST /routes sa iisang report -> isa lang dapat ang pumasa ----------
+  // Dito, A = validated (na-skip kanina), C = assigned sa dispatched na route, B = rejected.
+  const both = await Promise.all([
+    api("POST", "/routes", dispatcher, { reportIds: [A] }),
+    api("POST", "/routes", dispatcher, { reportIds: [A] }),
+  ]);
+  const liveStopsOfA = (
+    await client.query<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM tbl_route_stops s JOIN tbl_routes r ON r.route_id = s.route_id
+        WHERE s.report_id = $1 AND r.status <> 'completed' AND s.stop_status <> 'skipped'`,
+      [A],
+    )
+  ).rows[0].n;
+  const bothCodes = both.map((r) => r.status).sort();
+  check(
+    "6. concurrent double-create of the same report: exactly one 201 and one 409, report is on one open route only",
+    bothCodes[0] === 201 && bothCodes[1] === 409 && liveStopsOfA === 1,
+    `statuses ${bothCodes.join(" + ")}, open stops for the report ${liveStopsOfA}`,
+  );
+  const winnerRouteId = both.find((r) => r.status === 201)?.body?.routeId as string | undefined;
+
+  // ---------- Check 7: draft na may report na hawak ng IBANG dispatched route -> hindi ibinabalik sa validated ----------
+  // Hindi na ito magagawa sa API (yun nga yung inayos sa check 6), kaya diretso sa database yung
+  // dalawang draft, parang lumang data na naiwan ng race. C = assigned pa rin sa route ng driver.
+  const makeDraft = async (reportIds: string[]) => {
+    const draft = await client.query<{ route_id: string }>(
+      `INSERT INTO tbl_routes (dispatcher_id, total_distance_km) VALUES ($1, 0) RETURNING route_id`,
+      [ids.dispatcher],
+    );
+    const stopIds: string[] = [];
+    for (let i = 0; i < reportIds.length; i++) {
+      const s = await client.query<{ stop_id: string }>(
+        `INSERT INTO tbl_route_stops (route_id, report_id, stop_sequence) VALUES ($1, $2, $3) RETURNING stop_id`,
+        [draft.rows[0].route_id, reportIds[i], i + 1],
+      );
+      stopIds.push(s.rows[0].stop_id);
+    }
+    return { routeId: draft.rows[0].route_id, stopIds };
+  };
+  const dupe1 = await makeDraft([C, B]);
+  const removeHeld = await api("DELETE", `/routes/${dupe1.routeId}/stops/${dupe1.stopIds[0]}`, dispatcher);
+  const afterRemoveHeld = await statusOf(C);
+  const delDupe1 = await api("DELETE", `/routes/${dupe1.routeId}`, dispatcher);
+  const dupe2 = await makeDraft([C]);
+  const delHeld = await api("DELETE", `/routes/${dupe2.routeId}`, dispatcher);
+  const afterDelHeld = await statusOf(C);
+  check(
+    "7. draft holding a report that another dispatched route owns: remove stop / delete draft leave it assigned",
+    removeHeld.status === 200 && removeHeld.body?.reportReturnedToValidated === false && afterRemoveHeld === "assigned" &&
+      delDupe1.status === 200 && delHeld.status === 200 && (delHeld.body?.releasedReportIds ?? []).length === 0 &&
+      afterDelHeld === "assigned",
+    `remove ${removeHeld.status} (report ${afterRemoveHeld}), delete ${delHeld.status} (report ${afterDelHeld})`,
+  );
+
+  // ---------- Check 8: sabay na na-collect yung huling dalawang stop -> dapat completed yung route ----------
+  // Tapusin muna yung lumang route (C na lang yung natitira) para malibre yung driver, tapos bagong
+  // route na may 2 stop (A at B; ibinabalik muna si B sa validated gamit yung review).
+  const collectC = await api("PATCH", `/driver/stops/${(mine.body?.stops ?? []).find((s: { report_id: string }) => s.report_id === C)?.stop_id}`, driver, { status: "collected" });
+  const revalidate = await api("PATCH", `/reports/${B}/review`, dispatcher, { verifiedSeverity: "medium", decision: "validated" });
+  const delWinner = await api("DELETE", `/routes/${winnerRouteId}`, dispatcher);
+  const r4 = await api("POST", "/routes", dispatcher, { reportIds: [A, B] });
+  const assign4 = await api("POST", `/routes/${r4.body?.routeId}/assign`, dispatcher, { driverId: ids.driver });
+  const mine4 = await api("GET", "/driver/route", driver);
+  const stops4 = ((mine4.body?.stops ?? []) as { stop_id: string }[]).map((s) => s.stop_id);
+  const lastTwo = await Promise.all(stops4.map((id) => api("PATCH", `/driver/stops/${id}`, driver, { status: "collected" })));
+  const route4 = await api("GET", `/routes/${r4.body?.routeId}`, dispatcher);
+  const completedFlags = lastTwo.filter((r) => r.body?.routeCompleted === true).length;
+  check(
+    "8. last two stops collected at the same time: both 200, exactly one says routeCompleted, route is completed",
+    collectC.status === 200 && collectC.body?.routeCompleted === true && revalidate.status === 200 &&
+      delWinner.status === 200 && r4.status === 201 && assign4.status === 201 && stops4.length === 2 &&
+      lastTwo.every((r) => r.status === 200) && completedFlags === 1 && route4.body?.status === "completed" &&
+      route4.body?.assignment_status === "completed" && (await statusOf(A)) === "resolved" && (await statusOf(B)) === "resolved",
+    `old route ${collectC.status}, create ${r4.status}, assign ${assign4.status}, stops ${lastTwo.map((r) => r.status).join(" + ")}, ` +
+      `routeCompleted x${completedFlags}, route ${route4.body?.status}`,
   );
 
   console.log(`\n${passed} passed, ${failed} failed. Remove the tester data with: npm run cleanup:tester`);

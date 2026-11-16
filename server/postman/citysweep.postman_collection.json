@@ -592,6 +592,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"201, or 409 when a report is not available (also the loser of two requests at the same time)\", () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
                   "const j = pm.response.json();",
                   "if (j.routeId) pm.collectionVariables.set(\"routeId\", j.routeId);"
                 ]
@@ -599,6 +600,7 @@
             }
           ],
           "request": {
+            "description": "201 with the new draft route. 409 if a report is missing, not validated, or already on an open route. The check and the insert are one transaction with the reports locked, so two requests for the same report at the same time give one 201 and one 409 (send this request twice quickly, or run 'npm run check:routes', check 6).",
             "method": "POST",
             "header": [
               {
@@ -758,7 +760,7 @@
             }
           ],
           "request": {
-            "description": "Draft routes only. Run 'Route detail with stops' first to set {{routeStopId}}. The report goes back to validated only if it was assigned / in_progress; a rejected report stays rejected. 409 if the route is not a draft or this is its last stop, 404 if the route or stop is missing.",
+            "description": "Draft routes only. Run 'Route detail with stops' first to set {{routeStopId}}. The report goes back to validated only if it was assigned / in_progress and no other open route holds it; a rejected report stays rejected. 409 if the route is not a draft or this is its last stop, 404 if the route or stop is missing.",
             "method": "DELETE",
             "header": [
               {
@@ -930,6 +932,7 @@
         {
           "name": "Update stop: collected (driver)",
           "request": {
+            "description": "Response: { ok, routeCompleted }. Stop updates of one route now run one at a time (the assignment row is locked), so when the last two stops are sent at the same time exactly one answer has routeCompleted true and the route becomes completed.",
             "method": "PATCH",
             "header": [
               {

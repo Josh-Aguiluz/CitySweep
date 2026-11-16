@@ -81,29 +81,41 @@ dispatchRouter.post("/routes", requireRole("dispatcher"), async (req, res) => {
   // stop. Tapos na yung skipped (hindi na babalikan ng driver), kaya hindi na niya hawak yung report
   // kahit bukas pa yung route niya. Dati kasama siya sa bilang, kaya yung na-skip na report hindi
   // maisama sa bagong route hanggang hindi completed yung buong lumang route.
-  const { rows } = await query<Candidate>(
-    `SELECT w.report_id, ST_Y(w.location_geometry) AS lat, ST_X(w.location_geometry) AS lng,
-            COALESCE(w.dispatcher_verified_severity::text, w.ai_severity_level::text) AS severity,
-            w.submitted_at
-       FROM tbl_waste_reports w
-      WHERE w.report_id = ANY($1::uuid[]) AND w.status = 'validated'
-        AND NOT EXISTS (SELECT 1 FROM tbl_route_stops s JOIN tbl_routes r ON r.route_id = s.route_id
-                         WHERE s.report_id = w.report_id AND r.status <> 'completed'
-                           AND s.stop_status <> 'skipped')`,
-    [ids],
-  );
-  if (rows.length !== ids.length) {
-    const found = new Set(rows.map((r) => r.report_id));
-    return res.status(409).json({
-      error: "Some reports are missing, not validated, or already on an open route",
-      invalidReportIds: ids.filter((i) => !found.has(i)),
-    });
-  }
-  const ordered = orderStops(rows);
-
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Race fix: dati nasa labas ng transaction yung availability check, kaya kapag dalawang dispatcher
+    // ang sabay gumawa ng route sa iisang report, pareho silang pumapasa at napupunta yung report sa
+    // dalawang draft route. Ngayon nilo-lock muna yung mga report (ayon sa report_id, pareho sa assign
+    // at review, iwas deadlock) bago mag-check. Yung pangalawang request maghihintay sa lock, tapos
+    // makikita na niya yung stop na ginawa ng nauna, kaya 409 na siya.
+    // Hiwalay na query yung lock at yung check: kailangang bagong statement yung check para makita
+    // niya yung na-commit habang naghihintay siya sa lock (READ COMMITTED).
+    await client.query(
+      `SELECT report_id FROM tbl_waste_reports WHERE report_id = ANY($1::uuid[]) ORDER BY report_id FOR UPDATE`,
+      [ids],
+    );
+    const { rows } = await client.query<Candidate>(
+      `SELECT w.report_id, ST_Y(w.location_geometry) AS lat, ST_X(w.location_geometry) AS lng,
+              COALESCE(w.dispatcher_verified_severity::text, w.ai_severity_level::text) AS severity,
+              w.submitted_at
+         FROM tbl_waste_reports w
+        WHERE w.report_id = ANY($1::uuid[]) AND w.status = 'validated'
+          AND NOT EXISTS (SELECT 1 FROM tbl_route_stops s JOIN tbl_routes r ON r.route_id = s.route_id
+                           WHERE s.report_id = w.report_id AND r.status <> 'completed'
+                             AND s.stop_status <> 'skipped')`,
+      [ids],
+    );
+    if (rows.length !== ids.length) {
+      await client.query("ROLLBACK");
+      const found = new Set(rows.map((r) => r.report_id));
+      return res.status(409).json({
+        error: "Some reports are missing, not validated, or already on an open route",
+        invalidReportIds: ids.filter((i) => !found.has(i)),
+      });
+    }
+    const ordered = orderStops(rows);
+
     const route = await client.query(`INSERT INTO tbl_routes (dispatcher_id) VALUES ($1) RETURNING route_id`, [
       req.user!.userId,
     ]);
@@ -283,11 +295,29 @@ dispatchRouter.post("/routes/:id/assign", requireRole("dispatcher"), async (req,
 // ---------- Draft route cleanup (delete route / remove stop) ----------
 // Lock order sa dalawang endpoint sa baba: route -> stops (ayon sa stop_id) -> reports (ayon sa
 // report_id). Pareho ito sa assign (route muna, tapos reports ayon sa report_id) at sa driver stop
-// update (stop muna bago report), kaya walang magkasalungat na pagkaka-lock (iwas deadlock).
+// update (stop + assignment muna bago report), kaya walang magkasalungat na pagkaka-lock (iwas deadlock).
+// Yung POST /routes, reports lang (ayon sa report_id) yung nilo-lock, tapos puro bagong row na.
 // Walang rate limiter dito, gaya ng ibang dispatcher endpoint sa file na ito.
 
 /** Mga status na galing sa pagkaka-route. Ito lang yung ibinabalik sa "validated" kapag inalis sa route. */
 const ROUTED_STATUSES = ["assigned", "in_progress"];
+
+/**
+ * true kapag may ibang route (hindi completed) na may buhay pang stop (hindi skipped) para sa report.
+ * Hindi nagse-set ng "assigned" / "in_progress" yung draft route, kaya kapag ganun yung status ng
+ * report sa draft, galing yun sa IBANG route na dispatched na (hal. lumang data mula sa race sa
+ * POST /routes). Kapag ibinalik natin sa "validated", mawawala sa ayos yung report habang papunta na
+ * yung driver doon, kaya hindi dapat galawin. Tawagin ito habang naka-lock na yung report.
+ */
+async function heldByAnotherRoute(client: PoolClient, reportId: string, routeId: string): Promise<boolean> {
+  const other = await client.query(
+    `SELECT 1 FROM tbl_route_stops s JOIN tbl_routes r ON r.route_id = s.route_id
+      WHERE s.report_id = $1 AND s.route_id <> $2 AND r.status <> 'completed' AND s.stop_status <> 'skipped'
+      LIMIT 1`,
+    [reportId, routeId],
+  );
+  return other.rows.length > 0;
+}
 
 /** Nilo-lock yung route at chine-check na draft pa. Null kapag okay, kung hindi yung isasagot na error. */
 async function lockDraftRoute(client: PoolClient, routeId: string): Promise<{ code: 404 | 409; error: string } | null> {
@@ -327,6 +357,7 @@ dispatchRouter.delete("/routes/:id", requireRole("dispatcher", "admin"), async (
     const released: string[] = [];
     for (const r of reports.rows) {
       if (!ROUTED_STATUSES.includes(r.status)) continue;
+      if (await heldByAnotherRoute(client, r.report_id, routeId.data)) continue; // hawak ng ibang route
       await setReportStatus(client, r.report_id, "validated", userId);
       released.push(r.report_id);
     }
@@ -382,7 +413,10 @@ dispatchRouter.delete("/routes/:id/stops/:stopId", requireRole("dispatcher", "ad
     );
     // Ibinabalik lang sa "validated" kapag galing sa route yung status niya. Yung rejected / duplicate
     // (yun mismo yung dahilan kung bakit inaalis yung stop) nananatili sa status niya.
-    const wasRouted = ROUTED_STATUSES.includes(report.rows[0]?.status);
+    // Hindi rin ibinabalik kapag ibang route (dispatched na) yung may hawak sa report.
+    const wasRouted =
+      ROUTED_STATUSES.includes(report.rows[0]?.status) &&
+      !(await heldByAnotherRoute(client, stop.report_id, routeId.data));
     if (wasRouted) await setReportStatus(client, stop.report_id, "validated", userId);
 
     await client.query(`DELETE FROM tbl_route_stops WHERE stop_id = $1`, [stopId.data]);
@@ -473,10 +507,15 @@ dispatchRouter.patch("/driver/stops/:id", requireRole("driver"), async (req, res
   try {
     await client.query("BEGIN");
     // Only the driver assigned to this stop's route may update it.
+    // Race fix: naka-lock na rin yung assignment row (hindi lang yung stop). Dati, kapag sabay
+    // na-update yung huling dalawang stop (hal. nag-sync yung offline queue ng driver), hindi nakikita
+    // ng bawat isa yung hindi pa na-commit na update ng kabila, kaya pareho silang nagbibilang ng
+    // "may 1 pang natitira" at hindi na nagiging completed yung route (busy na habambuhay yung driver).
+    // Ngayon pila-pila na yung mga update ng iisang route, kaya tama yung bilang sa baba.
     const found = await client.query(
       `SELECT s.stop_id, s.route_id, s.report_id, s.stop_status, a.assignment_id
          FROM tbl_route_stops s JOIN tbl_dispatch_assignments a ON a.route_id = s.route_id
-        WHERE s.stop_id = $1 AND a.driver_id = $2 FOR UPDATE OF s`,
+        WHERE s.stop_id = $1 AND a.driver_id = $2 FOR UPDATE OF s, a`,
       [stopId.data, userId],
     );
     const stop = found.rows[0];
