@@ -16,7 +16,8 @@
     "perf:seed": "tsx scripts/perf-seed.ts",
     "perf:cleanup": "tsx scripts/perf-cleanup.ts",
     "perf:test": "tsx scripts/perf-test.ts",
-    "cleanup:tester": "tsx scripts/cleanup-tester-data.ts"
+    "cleanup:tester": "tsx scripts/cleanup-tester-data.ts",
+    "check:routes": "tsx scripts/route-state-checks.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

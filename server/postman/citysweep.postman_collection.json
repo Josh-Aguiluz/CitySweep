@@ -26,6 +26,10 @@
       "value": ""
     },
     {
+      "key": "routeStopId",
+      "value": ""
+    },
+    {
       "key": "driverId",
       "value": ""
     },
@@ -644,6 +648,18 @@
         },
         {
           "name": "Route detail with stops (dispatcher/admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.stops && j.stops[0]) pm.collectionVariables.set(\"routeStopId\", j.stops[0].stop_id);"
+                ]
+              }
+            }
+          ],
           "request": {
             "method": "GET",
             "header": [
@@ -725,6 +741,76 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"driverId\": \"{{driverId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Remove stop from draft route (dispatcher/admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200, or 409 when the route is not a draft / it is the last stop\", () => pm.expect(pm.response.code).to.be.oneOf([200, 409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "description": "Draft routes only. Run 'Route detail with stops' first to set {{routeStopId}}. The report goes back to validated only if it was assigned / in_progress; a rejected report stays rejected. 409 if the route is not a draft or this is its last stop, 404 if the route or stop is missing.",
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/routes/{{routeId}}/stops/{{routeStopId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "routes",
+                "{{routeId}}",
+                "stops",
+                "{{routeStopId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete draft route (dispatcher/admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200, or 409 when the route is not a draft\", () => pm.expect(pm.response.code).to.be.oneOf([200, 409]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "description": "Draft routes only. Deletes the route and its stops; its reports can be put on a new route again. 409 if the route is dispatched or completed, 404 if missing.",
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/routes/{{routeId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "routes",
+                "{{routeId}}"
+              ]
             }
           }
         },
@@ -869,6 +955,38 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"status\": \"collected\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Update stop: skipped (driver)",
+          "request": {
+            "description": "The report goes back to validated and can be added to a new draft route right away (Dispatch > Create route), even while this route is still open.",
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/driver/stops/{{stopId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "driver",
+                "stops",
+                "{{stopId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"skipped\"\n}"
             }
           }
         }

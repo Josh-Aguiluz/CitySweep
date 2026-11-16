@@ -77,6 +77,10 @@ dispatchRouter.post("/routes", requireRole("dispatcher"), async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const ids = [...new Set(parsed.data.reportIds)];
 
+  // "Nasa open route" = may stop sa route na hindi pa completed, PERO hindi kasama yung skipped na
+  // stop. Tapos na yung skipped (hindi na babalikan ng driver), kaya hindi na niya hawak yung report
+  // kahit bukas pa yung route niya. Dati kasama siya sa bilang, kaya yung na-skip na report hindi
+  // maisama sa bagong route hanggang hindi completed yung buong lumang route.
   const { rows } = await query<Candidate>(
     `SELECT w.report_id, ST_Y(w.location_geometry) AS lat, ST_X(w.location_geometry) AS lng,
             COALESCE(w.dispatcher_verified_severity::text, w.ai_severity_level::text) AS severity,
@@ -84,7 +88,8 @@ dispatchRouter.post("/routes", requireRole("dispatcher"), async (req, res) => {
        FROM tbl_waste_reports w
       WHERE w.report_id = ANY($1::uuid[]) AND w.status = 'validated'
         AND NOT EXISTS (SELECT 1 FROM tbl_route_stops s JOIN tbl_routes r ON r.route_id = s.route_id
-                         WHERE s.report_id = w.report_id AND r.status <> 'completed')`,
+                         WHERE s.report_id = w.report_id AND r.status <> 'completed'
+                           AND s.stop_status <> 'skipped')`,
     [ids],
   );
   if (rows.length !== ids.length) {
@@ -251,7 +256,7 @@ dispatchRouter.post("/routes/:id/assign", requireRole("dispatcher"), async (req,
     if (notValidated.length > 0) {
       await client.query("ROLLBACK");
       return res.status(409).json({
-        error: "Some reports on this route are no longer validated. Create a new route without them.",
+        error: "Some reports on this route are no longer validated. Remove those stops or delete the draft route.",
         invalidReportIds: notValidated,
       });
     }
@@ -267,6 +272,153 @@ dispatchRouter.post("/routes/:id/assign", requireRole("dispatcher"), async (req,
     );
     await client.query("COMMIT");
     return res.status(201).json({ assignmentId: a.rows[0].assignment_id });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// ---------- Draft route cleanup (delete route / remove stop) ----------
+// Lock order sa dalawang endpoint sa baba: route -> stops (ayon sa stop_id) -> reports (ayon sa
+// report_id). Pareho ito sa assign (route muna, tapos reports ayon sa report_id) at sa driver stop
+// update (stop muna bago report), kaya walang magkasalungat na pagkaka-lock (iwas deadlock).
+// Walang rate limiter dito, gaya ng ibang dispatcher endpoint sa file na ito.
+
+/** Mga status na galing sa pagkaka-route. Ito lang yung ibinabalik sa "validated" kapag inalis sa route. */
+const ROUTED_STATUSES = ["assigned", "in_progress"];
+
+/** Nilo-lock yung route at chine-check na draft pa. Null kapag okay, kung hindi yung isasagot na error. */
+async function lockDraftRoute(client: PoolClient, routeId: string): Promise<{ code: 404 | 409; error: string } | null> {
+  const route = await client.query(`SELECT status FROM tbl_routes WHERE route_id = $1 FOR UPDATE`, [routeId]);
+  if (!route.rows[0]) return { code: 404, error: "Route not found" };
+  if (route.rows[0].status !== "draft") return { code: 409, error: "Only draft routes can be changed or deleted" };
+  return null;
+}
+
+// DELETE /api/routes/:id — burahin yung draft route. Dati walang paraan para alisin yung draft, kaya
+// yung mga report niya naiipit ("already on an open route") habambuhay.
+dispatchRouter.delete("/routes/:id", requireRole("dispatcher", "admin"), async (req, res) => {
+  const routeId = z.string().uuid().safeParse(req.params.id);
+  if (!routeId.success) return res.status(400).json({ error: "Invalid route id" });
+  const userId = req.user!.userId;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const blocked = await lockDraftRoute(client, routeId.data);
+    if (blocked) {
+      await client.query("ROLLBACK");
+      return res.status(blocked.code).json({ error: blocked.error });
+    }
+    await client.query(`SELECT stop_id FROM tbl_route_stops WHERE route_id = $1 ORDER BY stop_id FOR UPDATE`, [
+      routeId.data,
+    ]);
+    const reports = await client.query<{ report_id: string; status: string }>(
+      `SELECT w.report_id, w.status FROM tbl_waste_reports w
+        WHERE w.report_id IN (SELECT report_id FROM tbl_route_stops WHERE route_id = $1)
+        ORDER BY w.report_id
+          FOR UPDATE`,
+      [routeId.data],
+    );
+    // Sa draft, kadalasan "validated" pa yung mga report (nagiging "assigned" lang sila pag na-assign),
+    // kaya madalas walang babaguhin dito. Yung rejected / duplicate, hindi natin ginagalaw.
+    const released: string[] = [];
+    for (const r of reports.rows) {
+      if (!ROUTED_STATUSES.includes(r.status)) continue;
+      await setReportStatus(client, r.report_id, "validated", userId);
+      released.push(r.report_id);
+    }
+    await client.query(`DELETE FROM tbl_route_stops WHERE route_id = $1`, [routeId.data]);
+    await client.query(`DELETE FROM tbl_routes WHERE route_id = $1`, [routeId.data]);
+    await client.query(
+      `INSERT INTO tbl_audit_logs (user_id, action, entity_type, entity_id) VALUES ($1, 'route_deleted', 'route', $2)`,
+      [userId, routeId.data],
+    );
+    await client.query("COMMIT");
+    return res.json({ ok: true, reportIds: reports.rows.map((r) => r.report_id), releasedReportIds: released });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// DELETE /api/routes/:id/stops/:stopId — alisin yung isang stop sa draft route. Para ito sa draft na
+// may report na na-reject / na-duplicate: 409 lagi yung assign niya, kaya dati wala nang magagawa
+// sa route na yun. Ngayon, alisin lang yung stop tapos i-assign ulit.
+dispatchRouter.delete("/routes/:id/stops/:stopId", requireRole("dispatcher", "admin"), async (req, res) => {
+  const routeId = z.string().uuid().safeParse(req.params.id);
+  const stopId = z.string().uuid().safeParse(req.params.stopId);
+  if (!routeId.success || !stopId.success) return res.status(400).json({ error: "Invalid route id or stop id" });
+  const userId = req.user!.userId;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const blocked = await lockDraftRoute(client, routeId.data);
+    if (blocked) {
+      await client.query("ROLLBACK");
+      return res.status(blocked.code).json({ error: blocked.error });
+    }
+    const stops = await client.query<{ stop_id: string; report_id: string; stop_sequence: number }>(
+      `SELECT stop_id, report_id, stop_sequence FROM tbl_route_stops WHERE route_id = $1 ORDER BY stop_id FOR UPDATE`,
+      [routeId.data],
+    );
+    const stop = stops.rows.find((s) => s.stop_id === stopId.data);
+    if (!stop) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Stop not found on this route" });
+    }
+    if (stops.rows.length === 1) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "This is the last stop. Delete the route instead." });
+    }
+    const report = await client.query<{ status: string }>(
+      `SELECT status FROM tbl_waste_reports WHERE report_id = $1 FOR UPDATE`,
+      [stop.report_id],
+    );
+    // Ibinabalik lang sa "validated" kapag galing sa route yung status niya. Yung rejected / duplicate
+    // (yun mismo yung dahilan kung bakit inaalis yung stop) nananatili sa status niya.
+    const wasRouted = ROUTED_STATUSES.includes(report.rows[0]?.status);
+    if (wasRouted) await setReportStatus(client, stop.report_id, "validated", userId);
+
+    await client.query(`DELETE FROM tbl_route_stops WHERE stop_id = $1`, [stopId.data]);
+    // Isara yung butas sa stop_sequence. Dalawang hakbang (negative muna) kasi may
+    // UNIQUE (route_id, stop_sequence): kapag isang UPDATE lang, pwedeng magbanggaan yung mga row.
+    await client.query(
+      `UPDATE tbl_route_stops SET stop_sequence = -stop_sequence WHERE route_id = $1 AND stop_sequence > $2`,
+      [routeId.data, stop.stop_sequence],
+    );
+    await client.query(
+      `UPDATE tbl_route_stops SET stop_sequence = -stop_sequence - 1 WHERE route_id = $1 AND stop_sequence < 0`,
+      [routeId.data],
+    );
+    // Iba na yung dadaanan, kaya kuwentahin ulit yung linya at layo (isang stop na lang = walang linya).
+    await client.query(
+      `UPDATE tbl_routes r
+          SET route_geometry = CASE WHEN g.n >= 2 THEN g.geom END,
+              total_distance_km = CASE WHEN g.n >= 2
+                                       THEN ROUND((ST_Length(g.geom::geography) / 1000)::numeric, 2) ELSE 0 END
+         FROM (SELECT COUNT(*)::int AS n, ST_MakeLine(w.location_geometry ORDER BY s.stop_sequence) AS geom
+                 FROM tbl_route_stops s JOIN tbl_waste_reports w ON w.report_id = s.report_id
+                WHERE s.route_id = $1) g
+        WHERE r.route_id = $1`,
+      [routeId.data],
+    );
+    await client.query(
+      `INSERT INTO tbl_audit_logs (user_id, action, entity_type, entity_id) VALUES ($1, 'route_stop_removed', 'route', $2)`,
+      [userId, routeId.data],
+    );
+    await client.query("COMMIT");
+    return res.json({
+      ok: true,
+      removedReportId: stop.report_id,
+      reportReturnedToValidated: wasRouted,
+      stopCount: stops.rows.length - 1,
+    });
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -348,7 +500,8 @@ dispatchRouter.patch("/driver/stops/:id", requireRole("driver"), async (req, res
     // Security review M4: kapag ni-skip, hindi nakolekta yung basura. Ibinabalik natin sa "validated"
     // (may status history row at notification, gawa ng setReportStatus) para maisama ulit sa bagong
     // route. Dati naiiwan siyang "assigned" / "in_progress" habambuhay.
-    // Note: maisasama lang siya ulit kapag completed na yung route na ito (check sa POST /routes).
+    // Pwede na siyang isama agad sa bagong draft route kahit bukas pa itong route: hindi na binibilang
+    // ng POST /routes yung skipped na stop bilang "nasa open route".
     if (body.data.status === "skipped") await setReportStatus(client, stop.report_id, "validated", userId);
 
     // Assignment / route progress
