@@ -4,6 +4,7 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { pool, query } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import { dateOnly, numberInRange } from "../middleware/validate.js";
 import { classifyReport } from "../services/aiSeverity.js";
 import { logAudit, logStatusChange } from "../services/audit.js";
 import { notifyStatusChange } from "../services/notifications.js";
@@ -189,11 +190,7 @@ const REPORT_STATUSES = [
 ] as const;
 const MAX_LIST_LIMIT = 200; // dati fixed na 200 newest, kaya ito pa rin yung default at max
 
-/** YYYY-MM-DD lang, at dapat totoong date (hal. bawal yung 2026-02-31) para hindi mag-error sa Postgres. */
-const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => {
-  const d = new Date(`${s}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-}, "Invalid date");
+// Yung dateOnly (YYYY-MM-DD) nasa middleware/validate.ts na, kasama ng ibang input checks.
 
 const listQuerySchema = z.object({
   // Pwedeng isa (?status=validated), paulit-ulit (?status=a&status=b) or comma-separated (?status=a,b).
@@ -372,7 +369,10 @@ reportsRouter.get("/heatmap", requireRole("dispatcher", "admin"), async (_req, r
 
 // GET /api/reports/clusters — PostGIS DBSCAN clustering (eps ≈ metres; Web Mercator is ~3% off at this latitude)
 reportsRouter.get("/clusters", requireRole("dispatcher"), async (req, res) => {
-  const epsMeters = Number(req.query.eps ?? 50);
+  // Dati Number() lang ito: yung negative eps nag-e-error sa PostGIS (500), at yung hindi number NaN.
+  // 0 hanggang 100 km lang yung tinatanggap. Kapag walang ?eps=, 50 meters pa rin yung default.
+  const epsMeters = numberInRange(req.query.eps ?? 50, 0, 100_000);
+  if (epsMeters === null) return res.status(400).json({ error: "Invalid eps" });
   const { rows } = await query(
     `SELECT report_id, ST_ClusterDBSCAN(ST_Transform(location_geometry, 3857), eps := $1, minpoints := 1)
               OVER () AS cluster_id

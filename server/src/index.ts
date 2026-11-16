@@ -4,6 +4,7 @@ import cors from "cors";
 import helmet from "helmet";
 import { config } from "./config.js";
 import "./types.js";
+import { rejectNullBytes } from "./middleware/validate.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { reportsRouter } from "./routes/reports.routes.js";
 import { dispatchRouter } from "./routes/dispatch.routes.js";
@@ -18,6 +19,8 @@ if (config.trustProxy > 0) app.set("trust proxy", config.trustProxy);
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigins.length ? config.corsOrigins : true }));
 app.use(express.json({ limit: "1mb" }));
+// 400 agad kapag may "\0" sa body o query (500 dati kasi ayaw yun ng Postgres sa text).
+app.use(rejectNullBytes);
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "citysweep-api" }));
 app.use("/api/auth", authRouter);

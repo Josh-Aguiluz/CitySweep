@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: HAU
 /**
- * Regression checks para sa buong API: RBAC matrix, auth, reports, at rate limit.
+ * Regression checks para sa buong API: RBAC matrix, auth, reports, rate limit, at input validation.
  * Kada check naka-tali sa totoong route sa server/src/routes/.
  *
  * Usage (mula sa server/ folder, habang tumatakbo yung dev server sa kabilang terminal):
@@ -196,8 +196,7 @@ const SAFE_CALLS: Record<string, { body?: unknown; param?: string; query?: strin
   "PATCH /admin/users/:id/status": { body: {}, param: BAD_ID },
   "POST /admin/users": { body: {} },
   "PATCH /admin/users/:id/role": { body: {}, param: BAD_ID },
-  // Walang UUID validation yung endpoint na ito, kaya random na UUID (walang tatamaang row) imbes na BAD_ID.
-  "PATCH /notifications/:id/read": { param: randomUUID() },
+  "PATCH /notifications/:id/read": { param: BAD_ID }, // may UUID check na ito (400), gaya ng iba
   "GET /reports": { query: "limit=1" }, // para isang row lang, hindi yung 200 newest
 };
 
@@ -506,6 +505,42 @@ try {
     self.status === 400 && xOfY.status === 200 && yOfX.status === 409 && yOfZ.status === 200 && zOfX.status === 409 &&
       zRow.rows[0]?.status === "submitted" && zRow.rows[0]?.duplicate_of === null,
     `itself ${self.status}, X->Y ${xOfY.status}, Y->X ${yOfX.status}, Y->Z ${yOfZ.status}, Z->X ${zOfX.status}, Z is ${zRow.rows[0]?.status}`,
+  );
+
+  // ================= Check 5: Input validation (middleware/validate.ts) =================
+  // Nasa unahan ito ng check 4 sa code kasi laging huli dapat yung rate limit check.
+  // 5a. Lahat ng route na may :id (o kahit anong :param), tinatawag gamit yung "not-a-uuid" ng role na
+  // allowed doon. Dapat 400 o 404, hindi 500 (ibig sabihin umabot sa Postgres yung sirang id).
+  // Galing din sa buildRbacTable() yung listahan, kaya kasama agad yung bagong route na may :id.
+  // Ligtas itong tawagin kahit hindi GET: walang row na tatama sa id na hindi UUID.
+  const withParams = endpoints.filter((ep) => /:\w+/.test(ep.path));
+  check(`5a. found ${withParams.length} routes with an :id param`, withParams.length > 0, "no routes with a param found");
+  for (const ep of withParams) {
+    const key = `${ep.method} ${ep.path}`;
+    const role: Role | null = ep.auth ? (ep.roles?.[0] ?? "citizen") : null;
+    if (ep.auth && !role) {
+      skipped.push(`5a ${key} (${ep.file}): no role is allowed on it, so it cannot be reached`);
+      continue;
+    }
+    const res = await api(ep.method, ep.path.replace(/:\w+/g, BAD_ID), role ? tokens[role] : null, SAFE_CALLS[key]?.body);
+    check(`5a. ${key} with "${BAD_ID}" as ${role ?? "no token"}: 400 or 404`, res.status === 400 || res.status === 404, `got ${res.status}`);
+  }
+
+  // 5b. Mga query param na dati umaabot sa Postgres / PostGIS nang hindi chine-check.
+  const badQueries: [string, Role][] = [
+    ["/reports/clusters?eps=-1", "dispatcher"], // negative eps, error sa PostGIS dati
+    ["/reports/clusters?eps=abc", "dispatcher"], // NaN
+    ["/reports/clusters?eps=1&eps=2", "dispatcher"], // paulit-ulit na param = array
+    ["/reports?from=0000-01-01", "dispatcher"], // walang year zero sa Postgres
+    ["/reports?q=%00", "dispatcher"], // "\0" sa text
+  ];
+  const badQueryCodes: number[] = [];
+  for (const [path, role] of badQueries) badQueryCodes.push((await api("GET", path, tokens[role])).status);
+  const goodEps = await api("GET", "/reports/clusters?eps=25", tokens.dispatcher);
+  check(
+    "5b. bad query values (eps -1 / abc / repeated, from=0000-01-01, q with a NUL byte): all 400, a normal eps is still 200",
+    badQueryCodes.every((code) => code === 400) && goodEps.status === 200,
+    `statuses ${badQueryCodes.join(", ")}, eps=25 ${goodEps.status}`,
   );
 
   // ================= Check 4: Rate limit (auth.routes.ts, passwordLimiter) - LAGING HULI =================

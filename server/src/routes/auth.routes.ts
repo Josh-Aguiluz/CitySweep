@@ -5,6 +5,7 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { query } from "../db.js";
 import { isTokenStale, requireAuth, signToken } from "../middleware/auth.js";
+import { isNonEmptyString } from "../middleware/validate.js";
 import { logAudit } from "../services/audit.js";
 import type { UserRole } from "../types.js";
 
@@ -46,7 +47,11 @@ authRouter.post("/register", authLimiter, async (req, res) => {
 // POST /api/auth/login — "Email or phone" + password (Login screen)
 authRouter.post("/login", authLimiter, async (req, res) => {
   const { identifier, password } = req.body ?? {};
-  if (!identifier || !password) return res.status(400).json({ error: "Missing credentials" });
+  // Dapat string pareho. Dati kapag number / array / object yung password (hal. { "password": 123 }),
+  // nagta-throw yung bcrypt.compare at 500 ang labas imbes na 400.
+  if (!isNonEmptyString(identifier) || !isNonEmptyString(password)) {
+    return res.status(400).json({ error: "Missing credentials" });
+  }
 
   const { rows } = await query<{
     user_id: string; password_hash: string; user_role: UserRole; account_status: string; full_name: string;
