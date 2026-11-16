@@ -64,6 +64,9 @@ function ReviewControls({ report, onDone }: { report: ApiReportDetail; onDone: (
       await onDone();
     } catch (e) {
       setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Review failed. Please try again." });
+      // 409 = nagbago na yung report habang bukas itong page (hal. na-assign na sa driver). Kunin ulit
+      // para hindi luma yung status badge at yung mga button.
+      if (e instanceof ApiError && e.status === 409) await onDone();
     } finally {
       setSubmitting(false);
       setConfirm(null);

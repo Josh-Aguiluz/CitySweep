@@ -89,25 +89,137 @@ export function errorText(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+// ---------- Token refresh (same idea sa mobile app, apps/mobile/src/lib/api.ts) ----------
+// Dati walang refresh sa web, kaya kada 1 hour (JWT_EXPIRES_IN) nala-log out lahat, pati yung driver
+// na nasa gitna ng route. Ngayon pinapalitan na yung token habang ginagamit pa yung app.
+const REFRESH_TIMEOUT_MS = 8000;
+
+/** Kailan ginawa (iat) at kailan mag-e-expire (exp) yung token, in milliseconds. null kapag hindi mabasa. */
+function tokenTimes(t: string): { iat: number | null; exp: number } | null {
+  try {
+    const part = t.split(".")[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const json = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "="))) as { iat?: unknown; exp?: unknown };
+    if (typeof json.exp !== "number") return null;
+    return { iat: typeof json.iat === "number" ? json.iat * 1000 : null, exp: json.exp * 1000 };
+  } catch { return null; }
+}
+
+/** true kapag lampas kalahati na ng buhay yung token (or expired na), ibig sabihin oras na para i-refresh. */
+function pastHalfLife(t: string): boolean {
+  const times = tokenTimes(t);
+  if (!times) return false; // hindi mabasa, bahala na yung server mag-decide
+  const refreshWindow = times.iat ? (times.exp - times.iat) / 2 : 10 * 60 * 1000;
+  return times.exp - Date.now() <= refreshWindow;
+}
+
+// Isang refresh lang at a time, kahit sabay-sabay yung requests ng page (hal. dashboard + bell).
+let refreshing: Promise<string | null> | null = null;
+
+/**
+ * POST /auth/refresh. Returns:
+ * - bagong token kapag okay (naka-save na rin, same setSession na gamit ng login)
+ * - yung lumang token kapag walang net / down yung server (hindi dapat ma-log out dahil lang doon)
+ * - null kapag ayaw na talaga ng server (401/403), or nag-log out / nagpalit ng user habang naghihintay
+ */
+function refreshToken(current: string): Promise<string | null> {
+  if (!refreshing) {
+    refreshing = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${API_URL}/auth/refresh`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${current}` },
+          signal: controller.signal,
+        });
+        if (res.status === 401 || res.status === 403) return null;
+        if (!res.ok) return current;
+        const body = (await res.json()) as { token?: unknown };
+        if (typeof body.token !== "string" || !body.token) return current;
+        // Kapag nag-log out or nagpalit ng account habang hinihintay yung refresh, wag nang i-save
+        // yung bagong token. Kung hindi, babalik yung login ng dating user kahit naka-log out na.
+        if (getToken() !== current) return null;
+        const user = getUser();
+        if (!user) return current; // walang naka-save na user, hindi natin magagamit yung setSession
+        setSession(body.token, user);
+        return body.token;
+      } catch {
+        return current; // network error or timeout: susubukan na lang ulit sa susunod na request
+      } finally {
+        clearTimeout(timer);
+        refreshing = null;
+      }
+    })();
+  }
+  return refreshing;
+}
+
+/**
+ * Tapos na yung session: burahin at bumalik sa /login. Kapag iba na yung naka-save na token
+ * (may bagong nag-login habang nasa byahe yung request), hindi natin ginagalaw yung bagong session.
+ */
+function endSession(t: string) {
+  if (getToken() !== t) return;
+  clearSession();
+  if (typeof window !== "undefined" && window.location.pathname !== "/login") window.location.assign("/login");
+}
+
+async function send(path: string, init: RequestInit, t: string | null): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const t = getToken();
   if (t) headers.set("Authorization", `Bearer ${t}`);
-
-  let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, { ...init, headers });
+    return await fetch(`${API_URL}${path}`, { ...init, headers });
   } catch {
     throw new ApiError("Cannot reach the server. Check your connection and try again.", 0);
   }
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // Sa login, yung 401 ay maling password lang, kaya walang refresh doon.
+  const isLogin = path === "/auth/login";
+  let t = getToken();
+
+  // Bago mag-request: i-refresh muna kapag lampas kalahati na ng buhay yung token.
+  if (t && !isLogin && pastHalfLife(t)) {
+    const fresh = await refreshToken(t);
+    if (fresh !== null) {
+      t = fresh;
+    } else if (getToken() === t) {
+      endSession(t);
+      throw new ApiError("Your session has expired. Please log in again.", 401);
+    } else {
+      t = getToken(); // iba na yung naka-login, yung token niya ang gamitin
+    }
+  }
+
+  let res = await send(path, init, t);
+
+  if (res.status === 401 && t) {
+    if (isLogin) {
+      endSession(t); // lumang token na naiwan habang nagla-login: burahin lang, gaya ng dati
+    } else {
+      // 401 kahit may token: subukan munang i-refresh, tapos ulitin yung request nang isang beses.
+      const stored = getToken();
+      let retryWith: string | null = null;
+      if (stored && stored !== t) {
+        retryWith = stored; // napalitan na pala ng ibang request yung token habang nasa byahe ito
+      } else if (stored === t) {
+        const fresh = await refreshToken(t);
+        if (fresh === null) endSession(t); // ayaw na ng server (expired, suspended, nagpalit ng password)
+        else if (fresh !== t) retryWith = fresh;
+        // fresh === t: hindi umabot sa server yung refresh. Hindi natin nila-log out dahil lang doon.
+      }
+      if (retryWith) {
+        res = await send(path, init, retryWith);
+        if (res.status === 401) endSession(retryWith);
+      }
+    }
+  }
 
   if (!res.ok) {
-    // An expired/invalid token on an authenticated call ends the session. (Wrong password on /auth/login has no token.)
-    if (res.status === 401 && t) {
-      clearSession();
-      if (typeof window !== "undefined" && window.location.pathname !== "/login") window.location.assign("/login");
-    }
     const body: unknown = await res.json().catch(() => null);
     const raw = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
     throw new ApiError(errorText(raw, `Request failed (${res.status})`), res.status, body);

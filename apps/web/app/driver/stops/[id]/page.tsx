@@ -10,10 +10,10 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { SEVERITY_COLOR } from "@/components/map/geo";
 import { StopBadge } from "@/components/driver/StopBadge";
-import { canMoveTo, isDone, stopName } from "@/components/driver/stops";
+import { canMoveTo, isDone, STOP_LABEL, stopName } from "@/components/driver/stops";
 import { useDriverRoute } from "@/components/driver/useDriverRoute";
 import styles from "@/components/driver/driver.module.css";
-import { ApiError, updateDriverStop } from "@/lib/api";
+import { ApiError, getDriverRoute, updateDriverStop } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { shortId } from "@/lib/mappers";
 import { CATEGORY_LABEL, SEVERITY_LABEL, type StopStatus } from "@/lib/types";
@@ -91,9 +91,36 @@ function StopDetail({ id }: { id: string }) {
       setNotice({ ok: true, text: ACTION_TEXT[action].done });
     } catch (err) {
       setNotice({ ok: false, text: `Could not update the stop: ${(err as Error).message}` });
-      // 409 = na-update na pala yung stop (hal. sa ibang tab), 404 = wala na sa route natin.
-      // Kunin ulit yung totoong status para tama yung mga naka-disable na button.
-      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) void reload();
+      // 404 = wala na sa route natin. Kunin ulit yung totoong route.
+      if (err instanceof ApiError && err.status === 404) void reload();
+      // 409 = tapos na pala yung stop (collected / skipped). Madalas ito kapag nawala yung sagot ng
+      // server sa unang tap (mahina yung signal) tapos inulit ng driver: na-save na pala yung una.
+      // Hindi tayo gumagamit ng reload() dito kasi kapag last stop yun, null na yung GET /driver/route
+      // at "not on your current route" ang lalabas kahit natapos naman talaga yung route.
+      if (err instanceof ApiError && err.status === 409) {
+        try {
+          const fresh = await getDriverRoute();
+          const real = fresh?.stops.find((s) => s.stop_id === stop.stop_id);
+          if (real) {
+            // Bukas pa yung route: ipakita yung totoong state ng stop galing sa server.
+            setRoute(fresh);
+            if (isDone(real)) setNotice({ ok: true, text: `This stop was already saved as ${STOP_LABEL[real.stop_status].toLowerCase()}.` });
+          } else {
+            // Wala na sa open route yung stop pero sabi ng server tapos na siya, kaya completed na yung
+            // route. Nasa error message yung totoong status ("Stop already collected").
+            const saved: Action = /skipped/i.test(err.message) ? "skipped" : /collected/i.test(err.message) ? "collected" : action;
+            setRoute({
+              ...route,
+              assignment_status: "completed",
+              stops: route.stops.map((s) => (s.stop_id === stop.stop_id ? { ...s, stop_status: saved } : s)),
+            });
+            setRouteCompleted(true);
+            setNotice({ ok: true, text: `This stop was already saved as ${STOP_LABEL[saved].toLowerCase()}.` });
+          }
+        } catch {
+          // Hindi nakuha yung route (walang net ulit): iwan yung error sa taas, pwede pang ulitin.
+        }
+      }
     } finally {
       setBusy(false);
       setAsking(null);

@@ -28,6 +28,7 @@ export default function LoginPage() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return; // may request pa, wag nang mag-login ulit (hal. dalawang beses na Enter)
     setError(null);
     setLoading(true);
     try {
@@ -67,7 +68,7 @@ export default function LoginPage() {
 
         {error && <p className={styles.error}>{error}</p>}
         <div style={{ marginTop: 20 }}>
-          <Button type="submit" block>{loading ? "Signing in…" : "Log In"}</Button>
+          <Button type="submit" block disabled={loading}>{loading ? "Signing in…" : "Log In"}</Button>
         </div>
       </form>
     </div>
