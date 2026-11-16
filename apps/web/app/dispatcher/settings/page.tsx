@@ -1,13 +1,7 @@
-import { PageStub } from "@/components/ui/PageStub";
+// SPDX-License-Identifier: HAU
+import { ProfileSettings } from "@/components/account/ProfileSettings";
 
+/** "Dispatcher / Profile & Settings": profile galing sa /auth/me + change password form. */
 export default function Page() {
-  return (
-    <PageStub
-      title="Profile & Settings"
-      figmaFrame="Dispatcher / Profile & Settings"
-      todo={[
-        "Profile info, change password",
-      ]}
-    />
-  );
+  return <ProfileSettings />;
 }

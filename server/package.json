@@ -10,7 +10,13 @@
     "start": "node dist/index.js",
     "db:schema": "psql \"$DATABASE_URL\" -f db/schema.sql",
     "db:seed": "psql \"$DATABASE_URL\" -f db/seed.sql",
-    "hash": "tsx src/scripts/hash-password.ts"
+    "hash": "tsx src/scripts/hash-password.ts",
+    "db:indexes": "psql \"$DATABASE_URL\" -f db/migrations/001_perf_indexes.sql",
+    "db:password-changed-at": "psql \"$DATABASE_URL\" -f db/migrations/002_password_changed_at.sql",
+    "perf:seed": "tsx scripts/perf-seed.ts",
+    "perf:cleanup": "tsx scripts/perf-cleanup.ts",
+    "perf:test": "tsx scripts/perf-test.ts",
+    "cleanup:tester": "tsx scripts/cleanup-tester-data.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
@@ -26,11 +32,13 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@types/autocannon": "^7.12.7",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.3",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^22.0.0",
     "@types/pg": "^8.15.0",
+    "autocannon": "^9.0.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   }

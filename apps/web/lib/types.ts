@@ -60,6 +60,29 @@ export interface ApiReport {
   submitted_at: string;
   latitude: number;
   longitude: number;
+  /** Signed link ng unang photo (1 hour lang valid), or null kapag walang photo / hindi na-sign. */
+  thumbnail_url: string | null;
+}
+
+/** Filters ng GET /reports. Lahat optional; yung walang laman hindi na isinasama sa query string. */
+export interface ReportListQuery {
+  statuses?: ReportStatus[];
+  category?: ReportCategory | "";
+  severity?: AiSeverity | "";
+  from?: string; // YYYY-MM-DD
+  to?: string;   // YYYY-MM-DD
+  q?: string;
+  sort?: "asc" | "desc";
+  limit: number;
+  offset: number;
+}
+
+/** GET /reports kapag may `limit` or `offset`: isang page lang, plus yung total ng lahat ng tumugma. */
+export interface ApiReportPage {
+  total: number;
+  limit: number;
+  offset: number;
+  reports: ApiReport[];
 }
 
 export interface ApiStats {
@@ -106,12 +129,70 @@ export interface ApiRoute {
   /** JSON STRING of a GeoJSON LineString ([lng, lat]) or null when the route has fewer than 2 stops. */
   route_geojson: string | null;
   stop_count: number;
+  /** Ilang stop na yung tapos (collected or skipped). */
+  done_stop_count: number;
   driver_id: string | null;
   driver_name: string | null;
   assignment_status: string | null;
 }
 
-export type HeatSeverity = SeverityLevel | "unassessed" | null;
+// ---- Driver PWA (GET /driver/route, PATCH /driver/stops/:id) ----
+export type StopStatus = "pending" | "arrived" | "collected" | "skipped";
+export type AssignmentStatus = "assigned" | "in_progress" | "completed";
+
+/** Isang stop sa GET /routes/:id (dispatcher view, kaya walang photo o coordinates dito). */
+export interface ApiRouteStop {
+  stop_id: string;
+  stop_sequence: number;
+  stop_status: StopStatus;
+  report_id: string;
+  category: ReportCategory;
+  landmark: string | null;
+  /** Verified severity kung meron, kung wala yung AI severity. */
+  severity: AiSeverity | null;
+}
+
+/** GET /routes/:id: same fields ng route list, plus yung mga stop na naka-sort na. */
+export interface ApiRouteDetail extends ApiRoute {
+  stops: ApiRouteStop[];
+}
+
+export interface ApiDriverStop {
+  stop_id: string;
+  stop_sequence: number;
+  stop_status: StopStatus;
+  planned_arrival: string | null;
+  actual_arrival: string | null;
+  report_id: string;
+  category: ReportCategory;
+  landmark: string | null;
+  description: string | null;
+  /** Verified severity kung meron, kung wala yung AI severity. */
+  severity: AiSeverity | null;
+  /** Signed link ng unang photo (1 hour lang valid), or null. */
+  photo_url: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+export interface ApiDriverRoute {
+  assignment_id: string;
+  assignment_status: AssignmentStatus;
+  route_id: string;
+  total_distance_km: string | null;
+  route_geojson: string | null;
+  stops: ApiDriverStop[];
+}
+
+export interface ApiMe {
+  user_id: string;
+  full_name: string;
+  email: string;
+  contact_number: string | null;
+  user_role: UserRole;
+}
+
+export type HeatSeverity =SeverityLevel | "unassessed" | null;
 export interface HeatPoint { lat: number; lng: number; severity: HeatSeverity; }
 export interface ClusterRow { report_id: string; cluster_id: number | null; }
 
@@ -151,6 +232,9 @@ export interface ApiAuditLog {
   logged_at: string;
   full_name: string;
 }
+
+/** GET /activity/mine: sariling audit entries ng naka-login na staff (walang actor name kasi siya lang). */
+export type ApiActivity = Pick<ApiAuditLog, "audit_id" | "action" | "entity_type" | "entity_id" | "logged_at">;
 
 export interface ReviewPayload {
   verifiedSeverity: SeverityLevel;

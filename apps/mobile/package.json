@@ -26,6 +26,7 @@
     "expo-linking": "~8.0.0",
     "expo-location": "~19.0.0",
     "expo-router": "~6.0.0",
+    "expo-secure-store": "~15.0.8",
     "expo-splash-screen": "~31.0.0",
     "expo-status-bar": "~3.0.0",
     "lucide-react-native": "^0.500.0",

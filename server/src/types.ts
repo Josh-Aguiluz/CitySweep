@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: HAU
 // Mirrors the ENUMs in db/schema.sql (Appendix H). Keep these in sync with
 // apps/web/lib/types.ts and apps/mobile/src/lib/types.ts.
 export type UserRole = "citizen" | "dispatcher" | "driver" | "admin";
@@ -17,6 +18,8 @@ export type ReportStatus =
 export interface AuthUser {
   userId: string;
   role: UserRole;
+  /** Kailan na-issue yung token ng request na ito (ms). Sine-set ng requireAuth, gamit ng /auth/refresh. */
+  tokenIssuedAtMs?: number;
 }
 
 declare global {

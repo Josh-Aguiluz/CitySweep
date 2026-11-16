@@ -55,6 +55,39 @@ export async function createSignedUploadUrl(path: string): Promise<string> {
 }
 
 /**
+ * Chine-check kung nasa bucket na talaga yung mga photo path bago tanggapin yung report.
+ * Ibinabalik yung mga path na WALA sa bucket (empty array = kumpleto lahat).
+ * Nagth-throw kapag hindi ma-reach yung storage, para hindi tayo manghula.
+ */
+export async function findMissingPhotos(paths: string[]): Promise<string[]> {
+  const base = storageBase();
+  // I-group muna per folder ({userId}/{clientUuid}), para isang list call lang kada folder.
+  const byFolder = new Map<string, string[]>();
+  for (const path of paths) {
+    const folder = path.slice(0, path.lastIndexOf("/"));
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), path]);
+  }
+
+  const missing: string[] = [];
+  for (const [folder, folderPaths] of byFolder) {
+    const res = await fetch(`${base}/object/list/${encodeURIComponent(config.supabase.bucket)}`, {
+      method: "POST",
+      headers: { ...storageAuthHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ prefix: folder, limit: 100, offset: 0 }),
+      signal: AbortSignal.timeout(STORAGE_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`storage_list_failed_${res.status}`);
+    const rows = (await res.json()) as { name?: string; id?: string | null }[];
+    // Yung may id lang ang totoong file. Yung walang id, folder lang yun.
+    const names = new Set(rows.filter((row) => row.id && row.name).map((row) => row.name));
+    for (const path of folderPaths) {
+      if (!names.has(path.slice(folder.length + 1))) missing.push(path);
+    }
+  }
+  return missing;
+}
+
+/**
  * Ginagawang viewable link yung mga naka-store na photo value.
  * - Storage path (bagong format): signed download URL, or null kapag hindi na-sign.
  * - Lumang full URL (hal. yung sample photos sa seed.sql): ibinabalik lang as is.

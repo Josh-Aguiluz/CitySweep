@@ -142,5 +142,34 @@ export async function classifyReport(reportId: string): Promise<void> {
       result.status === "classified" ? result.confidence.toFixed(2) : null,
     ],
   );
-  // TODO(team): log { reportId, model, promptVersion, ms } for the Appendix Q response-time test.
+  logAiCall(reportId, result);
+}
+
+/**
+ * Isang JSON line kada AI call (stdout), para sa Appendix Q response-time at accuracy test.
+ * Walang binago sa schema; sa server log lang ito. Pwedeng i-filter gamit yung "event":"ai_severity".
+ * ms = tagal ng Gemini call lang (0 kapag hindi umabot sa Gemini, hal. walang photo or API key).
+ */
+function logAiCall(reportId: string, result: AiResult): void {
+  try {
+    console.log(
+      JSON.stringify({
+        event: "ai_severity",
+        at: new Date().toISOString(),
+        reportId,
+        model: config.ai.modelId,
+        ms: result.ms,
+        ...(result.status === "classified"
+          ? { severity: result.severity, confidence: result.confidence }
+          : { severity: "unassessed", fallbackReason: oneLine(result.reason) }),
+      }),
+    );
+  } catch {
+    // Hindi dapat masira yung classification dahil lang sa logging.
+  }
+}
+
+/** Yung error message ng Gemini minsan mahaba at maraming linya; pinapaikli para isang line lang. */
+function oneLine(reason: string): string {
+  return reason.replace(/\s+/g, " ").trim().slice(0, 200);
 }

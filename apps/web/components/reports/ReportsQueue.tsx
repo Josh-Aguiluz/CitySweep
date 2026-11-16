@@ -1,58 +1,69 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ErrorState, SkeletonRows } from "@/components/ui/AsyncState";
+import { Card } from "@/components/ui/Card";
+import { ApiError, getReportsPage } from "@/lib/api";
+import { toReportRow } from "@/lib/mappers";
 import type { ReportStatus, WasteReportRow } from "@/lib/types";
 import { EMPTY_FILTERS, ReportFilters, type ReportFilterValues } from "./ReportFilters";
-import { ReportsTable, effectiveSeverity } from "./ReportsTable";
+import { ReportsTable } from "./ReportsTable";
 import styles from "./reports.module.css";
 
 const PAGE_SIZE = 20;
 
-/** Local-time YYYY-MM-DD of an ISO timestamp (the date inputs are local dates). */
-function localDay(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-const time = (iso: string) => new Date(iso).getTime() || 0;
-
-function matches(r: WasteReportRow, f: ReportFilterValues, statuses: ReportStatus[]) {
-  const q = f.q.trim().toLowerCase().replace(/^#/, "");
-  if (q && !r.id.toLowerCase().includes(q) && !r.label.toLowerCase().includes(q)
-    && !(r.landmark ?? "").toLowerCase().includes(q)) return false;
-  if (f.category && r.category !== f.category) return false;
-  if (f.severity && effectiveSeverity(r) !== f.severity) return false;
-  const day = localDay(r.submittedAt);
-  if (f.from && day < f.from) return false;
-  if (f.to && day > f.to) return false;
-  if (statuses.length > 0 && !statuses.includes(r.status)) return false;
-  return true;
-}
-
 /**
- * "Dispatcher / Waste Reports" body. Filtering happens client-side on the rows passed in.
+ * "Dispatcher / Waste Reports" body. Sa server na yung filtering, sorting at pagination
+ * (GET /reports?limit=&offset=...), kaya isang page lang (20 rows) yung kinukuha kada request
+ * at hindi na limited sa 200 newest.
  * Search / dropdowns / dates apply on "Apply Filters" (or Enter); status chips apply immediately.
  */
-export function ReportsQueue({ reports, initialStatuses = [] }: {
-  reports: WasteReportRow[];
-  initialStatuses?: ReportStatus[];
-}) {
+export function ReportsQueue({ initialStatuses = [] }: { initialStatuses?: ReportStatus[] }) {
   const [draft, setDraft] = useState<ReportFilterValues>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<ReportFilterValues>(EMPTY_FILTERS);
   const [statuses, setStatuses] = useState<ReportStatus[]>(initialStatuses);
   const [sortDesc, setSortDesc] = useState(true);
   const [page, setPage] = useState(1);
 
-  const filtered = useMemo(() => {
-    const rows = reports.filter((r) => matches(r, applied, statuses));
-    return rows.sort((a, b) => (sortDesc ? -1 : 1) * (time(a.submittedAt) - time(b.submittedAt)));
-  }, [reports, applied, statuses, sortDesc]);
+  const [data, setData] = useState<{ rows: WasteReportRow[]; total: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0); // dinadagdagan lang para ulitin yung fetch
+  // Bilang ng pinakabagong request. Kapag mabilis magpalit ng filter, yung sagot ng lumang request
+  // ay hindi na dapat pumatong sa mas bago.
+  const latest = useRef(0);
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const current = Math.min(page, pageCount);
-  const pageRows = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+  useEffect(() => {
+    const ticket = ++latest.current;
+    setLoading(true);
+    setError(null);
+    getReportsPage({
+      statuses,
+      category: applied.category,
+      severity: applied.severity,
+      from: applied.from,
+      to: applied.to,
+      q: applied.q,
+      sort: sortDesc ? "desc" : "asc",
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    })
+      .then((res) => {
+        if (ticket !== latest.current) return;
+        // Kapag lumampas na yung page sa dulo (hal. nabawasan yung results), bumalik sa last page.
+        const lastPage = Math.max(1, Math.ceil(res.total / PAGE_SIZE));
+        if (page > lastPage) { setPage(lastPage); return; }
+        setData({ rows: res.reports.map(toReportRow), total: res.total });
+        setLoading(false);
+      })
+      .catch((e: unknown) => {
+        if (ticket !== latest.current) return;
+        setError(e instanceof ApiError ? e.message : "Could not load reports.");
+        setLoading(false);
+      });
+  }, [applied, statuses, sortDesc, page, retry]);
+
+  const pageCount = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
 
   return (
     <div className={styles.stack}>
@@ -66,15 +77,19 @@ export function ReportsQueue({ reports, initialStatuses = [] }: {
           setPage(1);
         }}
       />
-      <ReportsTable
-        rows={pageRows}
-        total={filtered.length}
-        page={current}
-        pageCount={pageCount}
-        onPageChange={setPage}
-        sortDesc={sortDesc}
-        onToggleSort={() => setSortDesc((d) => !d)}
-      />
+      {error && <Card><ErrorState message={error} onRetry={() => setRetry((n) => n + 1)} /></Card>}
+      {data ? (
+        <ReportsTable
+          rows={data.rows}
+          total={data.total}
+          page={Math.min(page, pageCount)}
+          pageCount={pageCount}
+          onPageChange={setPage}
+          sortDesc={sortDesc}
+          onToggleSort={() => { setSortDesc((d) => !d); setPage(1); }}
+          loading={loading}
+        />
+      ) : !error && <Card flush><SkeletonRows rows={6} /></Card>}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import type { ApiReport, WasteReportRow } from "./types";
 
-/** GET /reports has no photo, so every row uses this neutral placeholder. */
+/** Ginagamit kapag walang photo yung report (or hindi na-sign yung link niya). */
 export const PLACEHOLDER_THUMB = "/images/sample-uncollected.png";
 
 /** Display id used everywhere in lists: "#" + the LAST 6 chars of the uuid (full ids stay in hrefs/keys). */
@@ -29,7 +29,7 @@ export function toReportRow(r: ApiReport): WasteReportRow {
     category: r.category,
     status: r.status,
     submittedAt: r.submitted_at,
-    thumbnailUrl: PLACEHOLDER_THUMB,
+    thumbnailUrl: r.thumbnail_url || PLACEHOLDER_THUMB,
     landmark: r.landmark ?? undefined,
     aiSeverity: r.ai_severity_level,
     aiConfidence: conf != null && Number.isFinite(conf) ? conf : null,

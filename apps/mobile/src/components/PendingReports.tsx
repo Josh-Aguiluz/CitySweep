@@ -17,8 +17,11 @@ const STATUS_COLOR: Record<QueueStatus, { text: string; bg: string }> = {
   failed: { text: "#b42318", bg: "#fdecea" },
 };
 
-/** Live na kopya ng offline queue. Nag-a-update mag-isa tuwing may nagbabago. */
-function useQueue(): QueuedReport[] {
+/**
+ * Live na kopya ng offline queue ng naka-login na user. Nag-a-update mag-isa tuwing may nagbabago.
+ * Gamit din ito ng ConnectivityPill para sa bilang ng naka-queue.
+ */
+export function useQueue(): QueuedReport[] {
   const [queue, setQueue] = useState<QueuedReport[]>([]);
   useEffect(() => {
     let active = true;

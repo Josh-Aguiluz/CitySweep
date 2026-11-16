@@ -8,7 +8,7 @@ import { classifyReport } from "../services/aiSeverity.js";
 import { logAudit, logStatusChange } from "../services/audit.js";
 import { notifyStatusChange } from "../services/notifications.js";
 import { isOwnPhotoPath, MAX_PHOTOS, PHOTO_EXT_BY_MIME, photoPath, type PhotoMime } from "../services/photoUrl.js";
-import { createSignedUploadUrl, resolvePhotoUrls, storageConfigured } from "../services/storage.js";
+import { createSignedUploadUrl, findMissingPhotos, resolvePhotoUrls, storageConfigured } from "../services/storage.js";
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
@@ -62,6 +62,18 @@ reportsRouter.post("/photo-upload-url", requireRole("citizen"), uploadUrlLimiter
   }
 });
 
+// Security review M3: dati walang limit ang POST /reports. Bawat report may Gemini call, storage
+// check at pasok sa queue ng dispatcher, kaya kayang ubusin ng isang account yung AI quota at
+// punuin yung queue. Per user yung limit (hindi per IP) kasi naka-login na dito, gaya ng
+// uploadUrlLimiter. 20 per 15 mins: sobra-sobra na para sa totoong citizen kahit may offline
+// queue na nagsi-sync at nagre-retry. Kasama sa bilang yung mga retry (duplicateSync).
+const submitLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => req.user?.userId ?? "anonymous",
+  message: { error: "Too many reports submitted. Please try again later." },
+});
+
 const createSchema = z.object({
   clientUuid: z.string().uuid(), // id created on the phone when queued offline
   latitude: z.number().min(-90).max(90),
@@ -76,7 +88,7 @@ const createSchema = z.object({
 });
 
 // POST /api/reports — Citizen submits (or offline queue syncs) a report
-reportsRouter.post("/", requireRole("citizen"), async (req, res) => {
+reportsRouter.post("/", requireRole("citizen"), submitLimiter, async (req, res) => {
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const r = parsed.data;
@@ -95,6 +107,19 @@ reportsRouter.post("/", requireRole("citizen"), async (req, res) => {
   const ownPaths = r.photoPaths.every((p) => isOwnPhotoPath(p, req.user!.userId, r.clientUuid));
   if (!ownPaths || new Set(r.photoPaths).size !== r.photoPaths.length) {
     return res.status(400).json({ error: "photoPaths must be photos you uploaded for this report" });
+  }
+  // Tama nga yung itsura ng path, pero baka hindi naman talaga na-upload yung file (hal. naputol
+  // yung upload). Kaya chine-check muna natin sa bucket bago i-save yung report.
+  // Note: may "photoPaths" sa error message para i-upload ulit ng offline queue yung photos.
+  let missingPhotos: string[];
+  try {
+    missingPhotos = await findMissingPhotos(r.photoPaths);
+  } catch (err) {
+    console.error("Photo existence check failed", (err as Error).message);
+    return res.status(502).json({ error: "Could not check the uploaded photos. Please try again." });
+  }
+  if (missingPhotos.length > 0) {
+    return res.status(400).json({ error: "photoPaths: some photos were not found in storage. Please upload them again." });
   }
 
   const client = await pool.connect();
@@ -158,19 +183,91 @@ reportsRouter.get("/mine", requireRole("citizen"), async (req, res) => {
   res.json(rows.map((row, i) => ({ ...row, thumbnail_url: row.thumbnail_url ? thumbs[i] : null })));
 });
 
-// GET /api/reports — Dispatcher list with filters (Waste Reports page)
+// ---------- Reports list (filters + pagination) ----------
+const REPORT_STATUSES = [
+  "submitted", "under_validation", "validated", "rejected", "duplicate", "assigned", "in_progress", "resolved",
+] as const;
+const MAX_LIST_LIMIT = 200; // dati fixed na 200 newest, kaya ito pa rin yung default at max
+
+/** YYYY-MM-DD lang, at dapat totoong date (hal. bawal yung 2026-02-31) para hindi mag-error sa Postgres. */
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => {
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}, "Invalid date");
+
+const listQuerySchema = z.object({
+  // Pwedeng isa (?status=validated), paulit-ulit (?status=a&status=b) or comma-separated (?status=a,b).
+  status: z.preprocess(
+    (v) => (v === undefined ? undefined : (Array.isArray(v) ? v : [v]).flatMap((s) => String(s).split(",")).filter(Boolean)),
+    z.array(z.enum(REPORT_STATUSES)).max(REPORT_STATUSES.length).optional(),
+  ),
+  category: z.enum(["uncollected", "illegal_dumping", "missed_schedule", "other"]).optional(),
+  severity: z.enum(["low", "medium", "high", "unassessed"]).optional(),
+  from: dateOnly.optional(),
+  to: dateOnly.optional(),
+  q: z.string().max(100).optional(),
+  sort: z.enum(["asc", "desc"]).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_LIST_LIMIT).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+// GET /api/reports — Dispatcher list (Waste Reports page). Sa server na yung filter at pagination.
+//   ?status=   isa or marami (tingnan sa taas)          ?category=   report category
+//   ?severity= verified severity kung meron, kung wala yung AI severity (low/medium/high/unassessed)
+//   ?from= / ?to=  submitted date range, YYYY-MM-DD, kasama pareho yung dulo
+//   ?q=        hinahanap sa report id at landmark         ?sort=asc|desc  ayon sa submitted_at (default desc)
+//   ?limit= (1-200, default 200) at ?offset= (default 0)
+// Response: kapag WALANG limit/offset, plain array pa rin (yung 200 newest) para hindi masira yung
+// mga lumang tumatawag (dashboard, map, create route, admin). Kapag meron, { total, limit, offset, reports }.
 reportsRouter.get("/", requireRole("dispatcher", "admin"), async (req, res) => {
-  const status = typeof req.query.status === "string" ? req.query.status : null;
-  const { rows } = await query(
-    `SELECT report_id, category, landmark, status, ai_severity_level, ai_confidence_score,
-            dispatcher_verified_severity, submitted_at,
-            ST_Y(location_geometry) AS latitude, ST_X(location_geometry) AS longitude
-       FROM tbl_waste_reports
-      WHERE ($1::report_status IS NULL OR status = $1::report_status)
-      ORDER BY submitted_at DESC LIMIT 200`,
-    [status],
-  );
-  res.json(rows);
+  // Yung walang laman na param (hal. ?category=) tinatrato nating wala, hindi error.
+  const raw = Object.fromEntries(Object.entries(req.query).filter(([, v]) => v !== ""));
+  const parsed = listQuerySchema.safeParse(raw);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const f = parsed.data;
+  const paged = f.limit !== undefined || f.offset !== undefined;
+  const limit = f.limit ?? MAX_LIST_LIMIT;
+  const offset = f.offset ?? 0;
+
+  // Search: tanggal yung "#" sa unahan (ganun kasi yung display id sa table), tapos i-escape yung
+  // % _ \ para literal silang hanapin at hindi maging wildcard ng ILIKE.
+  const term = (f.q ?? "").trim().replace(/^#/, "");
+  const search = term ? `%${term.replace(/[\\%_]/g, "\\$&")}%` : null;
+
+  const where = `
+      WHERE ($1::report_status[] IS NULL OR r.status = ANY($1::report_status[]))
+        AND ($2::report_category IS NULL OR r.category = $2::report_category)
+        AND ($3::text IS NULL OR COALESCE(r.dispatcher_verified_severity::text, r.ai_severity_level::text) = $3::text)
+        AND ($4::date IS NULL OR r.submitted_at >= $4::date)
+        AND ($5::date IS NULL OR r.submitted_at < $5::date + 1)
+        AND ($6::text IS NULL OR r.report_id::text ILIKE $6::text OR r.landmark ILIKE $6::text)`;
+  const params = [f.status?.length ? f.status : null, f.category ?? null, f.severity ?? null, f.from ?? null, f.to ?? null, search];
+  // Galing lang sa z.enum yung sort kaya safe ilagay sa SQL. May report_id sa dulo para hindi
+  // magpalit-palit ng pwesto yung mga report na sabay na-submit habang nagpe-page.
+  const dir = f.sort === "asc" ? "ASC" : "DESC";
+
+  const [list, count] = await Promise.all([
+    query(
+      `SELECT r.report_id, r.category, r.landmark, r.status, r.ai_severity_level, r.ai_confidence_score,
+              r.dispatcher_verified_severity, r.submitted_at,
+              ST_Y(r.location_geometry) AS latitude, ST_X(r.location_geometry) AS longitude,
+              (SELECT p.photo_url FROM tbl_report_photos p WHERE p.report_id = r.report_id
+                ORDER BY p.uploaded_at LIMIT 1) AS thumbnail_url
+         FROM tbl_waste_reports r ${where}
+        ORDER BY r.submitted_at ${dir}, r.report_id ${dir} LIMIT $7 OFFSET $8`,
+      [...params, limit, offset],
+    ),
+    // Yung total, bilang ng LAHAT ng tumugma sa filters (hindi lang ng page na ito).
+    paged ? query<{ total: number }>(`SELECT COUNT(*)::int AS total FROM tbl_waste_reports r ${where}`, params) : null,
+  ]);
+
+  // Private yung bucket, kaya signed link yung thumbnail (null kapag walang photo o hindi na-sign).
+  // Isang sign call lang ito para sa lahat ng rows ng page.
+  const thumbs = await resolvePhotoUrls(list.rows.map((row) => row.thumbnail_url ?? ""));
+  const reports = list.rows.map((row, i) => ({ ...row, thumbnail_url: row.thumbnail_url ? thumbs[i] : null }));
+
+  if (!count) return res.json(reports);
+  res.json({ total: count.rows[0].total, limit, offset, reports });
 });
 
 // PATCH /api/reports/:id/review — Dispatcher confirms/overrides severity and validates/rejects
@@ -195,10 +292,15 @@ reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) =
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const current = await client.query(`SELECT status FROM tbl_waste_reports WHERE report_id = $1 FOR UPDATE`, [
-      id.data,
-    ]);
-    const oldStatus = current.rows[0]?.status as string | undefined;
+    // Kapag duplicate, nilo-lock natin pareho yung report at yung original niya. Naka-sort sa id
+    // yung pag-lock para hindi mag-deadlock kapag sabay na nire-review yung A at B.
+    const lockIds = decision === "duplicate" ? [id.data, duplicateOf!] : [id.data];
+    const locked = await client.query<{ report_id: string; status: string }>(
+      `SELECT report_id, status FROM tbl_waste_reports
+        WHERE report_id = ANY($1::uuid[]) ORDER BY report_id FOR UPDATE`,
+      [lockIds],
+    );
+    const oldStatus = locked.rows.find((r) => r.report_id === id.data.toLowerCase())?.status;
     if (!oldStatus) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Report not found" });
@@ -212,10 +314,27 @@ reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) =
         .json({ error: `Report is already ${oldStatus.replace("_", " ")} and can no longer be reviewed` });
     }
     if (decision === "duplicate") {
-      const original = await client.query(`SELECT 1 FROM tbl_waste_reports WHERE report_id = $1`, [duplicateOf]);
-      if (!original.rows[0]) {
+      if (!locked.rows.some((r) => r.report_id === duplicateOf!.toLowerCase())) {
         await client.query("ROLLBACK");
         return res.status(404).json({ error: "duplicateOf report not found" });
+      }
+      // Bawal yung paikot: kung yung original (B) ay naka-mark na bilang duplicate ng report na ito (A),
+      // diretso man o dumaan sa ibang report (A -> B -> C -> A), hindi pwede. Sinusundan natin yung
+      // duplicate_of chain simula sa B; kapag umabot kay A, cycle yun. UNION (hindi UNION ALL) para
+      // huminto pa rin yung query kahit may lumang cycle na sa data.
+      const cycle = await client.query(
+        `WITH RECURSIVE chain AS (
+           SELECT report_id, duplicate_of FROM tbl_waste_reports WHERE report_id = $1
+           UNION
+           SELECT r.report_id, r.duplicate_of
+             FROM tbl_waste_reports r JOIN chain c ON r.report_id = c.duplicate_of
+         )
+         SELECT 1 FROM chain WHERE report_id = $2 LIMIT 1`,
+        [duplicateOf, id.data],
+      );
+      if (cycle.rows[0]) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "That report is already marked as a duplicate of this one" });
       }
     }
     await client.query(
@@ -226,7 +345,9 @@ reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) =
     );
     await logStatusChange(id.data, oldStatus, decision, req.user!.userId, client);
     await logAudit(req.user!.userId, "status_change", "waste_report", id.data, client);
-    await notifyStatusChange(id.data, decision, client);
+    // Kapag hindi naman nagbago yung status (hal. validated na tapos ni-review ulit para palitan
+    // lang yung severity), huwag nang mag-send ulit ng parehong notification sa citizen.
+    if (oldStatus !== decision) await notifyStatusChange(id.data, decision, client);
     await client.query("COMMIT");
     return res.json({ ok: true });
   } catch (err) {

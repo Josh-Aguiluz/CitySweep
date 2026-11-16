@@ -36,6 +36,14 @@
     {
       "key": "notificationId",
       "value": ""
+    },
+    {
+      "key": "clientUuid",
+      "value": ""
+    },
+    {
+      "key": "photoPath",
+      "value": ""
     }
   ],
   "item": [
@@ -216,12 +224,125 @@
               ]
             }
           }
+        },
+        {
+          "name": "Update my profile (any role)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "me"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Juan Dela Cruz\",\n  \"contactNumber\": \"+63 912 345 6789\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Change password (any role)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "change-password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"password123\",\n  \"newPassword\": \"newpassword456\"\n}"
+            }
+          }
         }
       ]
     },
     {
       "name": "Reports",
       "item": [
+        {
+          "name": "Photo upload URL (citizen)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New report id for each run; Create report below uses the same one.",
+                  "pm.collectionVariables.set(\"clientUuid\", pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.path) pm.collectionVariables.set(\"photoPath\", j.path);",
+                  "// Then PUT the image file to j.uploadUrl (body: binary, header Content-Type = mimeType)."
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/reports/photo-upload-url",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "photo-upload-url"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clientUuid\": \"{{clientUuid}}\",\n  \"index\": 0,\n  \"mimeType\": \"image/jpeg\"\n}"
+            }
+          }
+        },
         {
           "name": "Create report (citizen)",
           "event": [
@@ -259,8 +380,9 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"clientUuid\": \"{{$guid}}\",\n  \"latitude\": 14.8,\n  \"longitude\": 120.9,\n  \"category\": \"uncollected\",\n  \"description\": \"Pile of garbage\",\n  \"landmark\": \"Near the chapel\",\n  \"photoUrls\": [\n    \"https://example.com/photo1.jpg\"\n  ],\n  \"aiConsent\": true\n}"
-            }
+              "raw": "{\n  \"clientUuid\": \"{{clientUuid}}\",\n  \"latitude\": 14.8,\n  \"longitude\": 120.9,\n  \"category\": \"uncollected\",\n  \"description\": \"Pile of garbage\",\n  \"landmark\": \"Near the chapel\",\n  \"photoPaths\": [\n    \"{{photoPath}}\"\n  ],\n  \"aiConsent\": true\n}"
+            },
+            "description": "Run 'Photo upload URL' first and upload the file to the returned uploadUrl. photoPaths are storage paths ({userId}/{clientUuid}/{index}.{ext}), not URLs."
           }
         },
         {
@@ -296,7 +418,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/reports?status=submitted",
+              "raw": "{{baseUrl}}/reports?status=submitted,validated&sort=desc&limit=20&offset=0",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -306,10 +428,48 @@
               "query": [
                 {
                   "key": "status",
-                  "value": "submitted"
+                  "value": "submitted,validated"
+                },
+                {
+                  "key": "category",
+                  "value": "uncollected",
+                  "disabled": true
+                },
+                {
+                  "key": "severity",
+                  "value": "high",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "q",
+                  "value": "chapel",
+                  "disabled": true
+                },
+                {
+                  "key": "sort",
+                  "value": "desc"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
                 }
               ]
-            }
+            },
+            "description": "Filters: status (one, repeated, or comma-separated), category, severity (low|medium|high|unassessed), from/to (YYYY-MM-DD), q (report id or landmark), sort (asc|desc). With limit or offset the response is { total, limit, offset, reports }; with neither it is a plain array of the 200 newest. Tick the disabled params to use them."
           }
         },
         {
@@ -483,6 +643,28 @@
           }
         },
         {
+          "name": "Route detail with stops (dispatcher/admin)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/routes/{{routeId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "routes",
+                "{{routeId}}"
+              ]
+            }
+          }
+        },
+        {
           "name": "List drivers (dispatcher/admin)",
           "event": [
             {
@@ -563,6 +745,28 @@
               ],
               "path": [
                 "stats"
+              ]
+            }
+          }
+        },
+        {
+          "name": "My activity (dispatcher/admin)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/activity/mine",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "activity",
+                "mine"
               ]
             }
           }

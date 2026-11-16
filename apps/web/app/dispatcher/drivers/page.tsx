@@ -9,7 +9,7 @@ import { shortId } from "@/lib/mappers";
 import type { ApiDriver, ApiRoute } from "@/lib/types";
 import styles from "@/components/ui/data.module.css";
 
-/** "Dispatcher / Drivers": GET /drivers joined client-side with GET /routes. */
+/** "Dispatcher / Drivers": GET /drivers joined client-side with GET /routes (kasama na yung done/total stops). */
 export default function DriversPage() {
   const [drivers, setDrivers] = useState<ApiDriver[] | null>(null);
   const [routes, setRoutes] = useState<ApiRoute[]>([]);
@@ -45,7 +45,7 @@ export default function DriversPage() {
             <div className={styles.scroll}>
               <table className={styles.table}>
                 <thead>
-                  <tr><th>Driver</th><th>Phone</th><th>Availability</th><th>Active route</th></tr>
+                  <tr><th>Driver</th><th>Phone</th><th>Availability</th><th>Active route</th><th>Progress</th></tr>
                 </thead>
                 <tbody>
                   {drivers.map((d) => {
@@ -66,6 +66,8 @@ export default function DriversPage() {
                             <span className={styles.muted}>{routesFailed ? "Route list unavailable" : "Not in the 200 newest routes"}</span>
                           ) : "—"}
                         </td>
+                        {/* done = collected + skipped, galing sa done_stop_count ng GET /routes */}
+                        <td>{route ? `${route.done_stop_count ?? 0}/${route.stop_count} stops done` : "—"}</td>
                       </tr>
                     );
                   })}
@@ -75,7 +77,7 @@ export default function DriversPage() {
           )}
       </Card>
       {routesFailed && <p className={styles.warn}>Could not load routes, so active route links are unavailable.</p>}
-      <p className={styles.note}>Only active driver accounts are listed. Progress per stop is not available from the API.</p>
+      <p className={styles.note}>Only active driver accounts are listed. Progress counts collected and skipped stops; open the route to see each stop.</p>
     </div>
   );
 }

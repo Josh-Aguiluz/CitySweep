@@ -9,11 +9,15 @@
  * 4. Tinatanggal lang yung item kapag na-create na talaga yung report.
  * Lahat ng step safe ulitin: parehong storage path lagi yung photo (upsert), at idempotent
  * yung server sa clientUuid, kaya hindi madodoble yung report kahit ilang beses mag-retry.
+ *
+ * May may-ari yung bawat item (userId ng gumawa). Isang queue lang ito sa phone kahit ilang account
+ * ang gumamit, kaya yung items lang ng naka-login ang sine-send at ipinapakita. Yung sa ibang user,
+ * naiiwan lang sa phone hanggang sila ulit ang mag-login. Hindi rin binubura ng Log Out yung queue.
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import * as FileSystem from "expo-file-system/legacy";
-import { api, ApiError } from "./api";
+import { api, ApiError, getCurrentUserId, onLogin, onSessionCleared } from "./api";
 import { PhotoError, UploadError, uploadPhoto } from "./photoUpload";
 import type { QueuedReport, ReportDraft } from "./types";
 
@@ -34,10 +38,23 @@ export function subscribeQueue(listener: Listener): () => void {
   };
 }
 
+/**
+ * Para sa lumang items na wala pang userId: kapag may na-upload na siyang photo, nasa storage path
+ * yung may-ari ({userId}/{clientUuid}/{index}.jpg). Kapag wala, undefined (hindi natin huhulaan).
+ */
+function ownerFromPaths(item: QueuedReport): string | undefined {
+  const path = item.uploadedPaths?.find((p): p is string => !!p);
+  const [owner, folder] = path?.split("/") ?? [];
+  return owner && folder === item.clientUuid ? owner : undefined;
+}
+
 /** Yung lumang queue, ReportDraft lang mismo ang laman. Binabalot natin para hindi mawala. */
 function normalize(raw: unknown): QueuedReport {
   const item = raw as Partial<QueuedReport> & Partial<ReportDraft>;
-  if (item.draft) return item as QueuedReport;
+  if (item.draft) {
+    const queued = item as QueuedReport;
+    return queued.userId ? queued : { ...queued, userId: ownerFromPaths(queued) };
+  }
   const draft = raw as ReportDraft;
   return {
     clientUuid: draft.clientUuid,
@@ -49,9 +66,25 @@ function normalize(raw: unknown): QueuedReport {
   };
 }
 
-export async function getQueue(): Promise<QueuedReport[]> {
+/** Lahat ng nasa phone, kahit kaninong account. Dito lang sa file na ito ginagamit. */
+async function readAll(): Promise<QueuedReport[]> {
   const raw = await AsyncStorage.getItem(QUEUE_KEY);
   return raw ? (JSON.parse(raw) as unknown[]).map(normalize) : [];
+}
+
+function ownedBy(queue: QueuedReport[], userId: string | null): QueuedReport[] {
+  return userId ? queue.filter((q) => q.userId === userId) : [];
+}
+
+/** Yung queue ng naka-login na user lang. Ito yung ginagamit ng mga screen (empty kapag walang login). */
+export async function getQueue(): Promise<QueuedReport[]> {
+  return ownedBy(await readAll(), await getCurrentUserId());
+}
+
+/** Sinasabihan yung mga screen. Yung sariling items lang ng naka-login ang ipinapasa sa kanila. */
+async function notify(queue?: QueuedReport[]) {
+  const mine = ownedBy(queue ?? (await readAll()), await getCurrentUserId());
+  listeners.forEach((listener) => listener(mine));
 }
 
 // Lahat ng pagbabago sa queue dumadaan dito nang isa-isa (parang pila), para hindi magka-overwrite
@@ -59,9 +92,9 @@ export async function getQueue(): Promise<QueuedReport[]> {
 let writes: Promise<unknown> = Promise.resolve();
 function mutate(change: (queue: QueuedReport[]) => QueuedReport[]): Promise<void> {
   const next = writes.then(async () => {
-    const queue = change(await getQueue());
+    const queue = change(await readAll());
     await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-    listeners.forEach((listener) => listener(queue));
+    await notify(queue);
   });
   writes = next.catch(() => undefined);
   return next;
@@ -100,9 +133,13 @@ async function keepPhotos(draft: ReportDraft): Promise<string[]> {
 }
 
 export async function enqueueReport(draft: ReportDraft) {
+  // Kailangan may may-ari yung item, kung hindi, hindi na ito mase-send kahit kailan.
+  const userId = await getCurrentUserId();
+  if (!userId) throw new Error("not_logged_in");
   const photos = await keepPhotos(draft);
   const item: QueuedReport = {
     clientUuid: draft.clientUuid,
+    userId,
     draft: { ...draft, photos },
     uploadedPaths: photos.map(() => null),
     status: "queued",
@@ -131,9 +168,17 @@ function classify(err: unknown): { outcome: Outcome; message: string } {
   return { outcome: "retry-later", message: "No connection. Will retry automatically." };
 }
 
-async function syncItem(clientUuid: string): Promise<Outcome> {
-  const item = (await getQueue()).find((q) => q.clientUuid === clientUuid);
+async function syncItem(clientUuid: string, userId: string): Promise<Outcome> {
+  const item = (await readAll()).find((q) => q.clientUuid === clientUuid);
   if (!item) return "sent"; // natanggal na (hal. na-sync na ng ibang flush)
+  // Yung may-ari lang ang pwedeng mag-send. Kapag nag-log out or nagpalit ng account habang
+  // nagfa-flush, hinto muna at iwan yung item kung ano siya.
+  const stillOwner = async () => item.userId === userId && (await getCurrentUserId()) === userId;
+  if (!(await stillOwner())) return "retry-later";
+  const pause = async (): Promise<Outcome> => {
+    await patchItem(clientUuid, { status: "queued" });
+    return "retry-later";
+  };
   await patchItem(clientUuid, { status: "syncing", lastError: undefined, attempts: item.attempts + 1 });
 
   const { draft } = item;
@@ -143,12 +188,18 @@ async function syncItem(clientUuid: string): Promise<Outcome> {
     const paths = draft.photos.map((_, i) => item.uploadedPaths[i] ?? null);
     for (let i = 0; i < draft.photos.length; i++) {
       if (paths[i]) continue;
-      paths[i] = await uploadPhoto(clientUuid, i, draft.photos[i]);
+      const path = await uploadPhoto(clientUuid, i, draft.photos[i]);
+      // Nasa folder ng nag-upload yung path. Kapag hindi sa may-ari napunta (nagpalit ng account
+      // sa gitna ng upload), wag i-save yung path at wag ituloy.
+      if (!path.startsWith(`${userId}/`)) return await pause();
+      paths[i] = path;
       await patchItem(clientUuid, { uploadedPaths: [...paths] });
     }
 
     // Step 2: saka pa lang i-create yung report. Same clientUuid, kaya kapag na-create na pala ito
     // dati (hal. namatay yung app bago natin natanggal sa queue), ibabalik lang ng server yung dati.
+    // Last check bago mag-POST, para hindi mapunta yung report sa account ng iba.
+    if (!(await stillOwner())) return await pause();
     await api("/reports", {
       method: "POST",
       body: JSON.stringify({
@@ -186,15 +237,18 @@ async function syncItem(clientUuid: string): Promise<Outcome> {
 }
 
 async function runFlush(): Promise<{ sent: number; left: number }> {
+  // Items lang ng naka-login ang gagalawin. Yung sa ibang user, hindi hinahawakan dito.
+  const userId = await getCurrentUserId();
+  if (!userId) return { sent: 0, left: 0 };
   let sent = 0;
-  for (const item of await getQueue()) {
-    const outcome = await syncItem(item.clientUuid);
+  for (const item of ownedBy(await readAll(), userId)) {
+    const outcome = await syncItem(item.clientUuid, userId);
     if (outcome === "sent") sent++;
     // Walang net or down yung server: wag nang subukan yung iba, mamaya na lang ulit.
     // Kapag "failed" naman, tuloy lang sa susunod para hindi maharangan yung ibang reports.
     if (outcome === "retry-later") break;
   }
-  return { sent, left: (await getQueue()).length };
+  return { sent, left: ownedBy(await readAll(), userId).length };
 }
 
 // Isang flush lang at a time. Kapag may tumatakbo pa, pipila yung bago sa likod niya
@@ -210,7 +264,21 @@ export function flushQueue(): Promise<{ sent: number; left: number }> {
 export function startAutoSync() {
   // Kapag namatay yung app habang nagsi-sync, maiiwan na "syncing" yung item. Ibalik sa "queued".
   mutate((queue) => queue.map((q) => (q.status === "syncing" ? { ...q, status: "queued" } : q))).catch(() => {});
-  return NetInfo.addEventListener((state) => {
+  const stopNet = NetInfo.addEventListener((state) => {
     if (state.isConnected && state.isInternetReachable !== false) flushQueue().catch(() => {});
   });
+  // Nagbabago yung "akin" kapag nagpalit ng account, kaya sinasabihan ulit yung mga screen.
+  // Sa login, sine-send na rin agad yung mga naiwang report ng user na yun (kung may net).
+  const stopLogin = onLogin(() => {
+    notify().catch(() => {});
+    flushQueue().catch(() => {});
+  });
+  const stopLogout = onSessionCleared(() => {
+    notify().catch(() => {});
+  });
+  return () => {
+    stopNet();
+    stopLogin();
+    stopLogout();
+  };
 }

@@ -1,7 +1,7 @@
 // Thin fetch wrapper for the CitySweep API (server/). Session (JWT + user) lives in sessionStorage.
 import type {
-  AccountStatus, ApiAuditLog, ApiDriver, ApiNotification, ApiReport, ApiReportDetail, ApiRoute, ApiStats, ApiUser,
-  ClusterRow, HeatPoint, ReviewPayload, UserRole,
+  AccountStatus, ApiActivity, ApiAuditLog, ApiDriver, ApiDriverRoute, ApiMe, ApiNotification, ApiReport, ApiReportDetail, ApiReportPage,
+  ApiRoute, ApiRouteDetail, ApiStats, ApiUser, ClusterRow, HeatPoint, ReportListQuery, ReviewPayload, StopStatus, UserRole,
 } from "./types";
 
 export type { UserRole };
@@ -131,8 +131,27 @@ export async function logout() {
 export const getStats = () => api<ApiStats>("/stats");
 export const getReports = (status?: string) =>
   api<ApiReport[]>(status ? `/reports?status=${encodeURIComponent(status)}` : "/reports");
+/**
+ * Isang page ng reports, naka-filter at naka-sort na sa server. Laging may limit/offset dito,
+ * kaya { total, limit, offset, reports } yung sagot (hindi plain array gaya ng getReports).
+ */
+export function getReportsPage(query: ReportListQuery) {
+  const p = new URLSearchParams();
+  for (const s of query.statuses ?? []) p.append("status", s);
+  if (query.category) p.set("category", query.category);
+  if (query.severity) p.set("severity", query.severity);
+  if (query.from) p.set("from", query.from);
+  if (query.to) p.set("to", query.to);
+  if (query.q?.trim()) p.set("q", query.q.trim().slice(0, 100)); // 100 chars lang tinatanggap ng server
+  if (query.sort) p.set("sort", query.sort);
+  p.set("limit", String(query.limit));
+  p.set("offset", String(query.offset));
+  return api<ApiReportPage>(`/reports?${p.toString()}`);
+}
 export const getReport = (id: string) => api<ApiReportDetail>(`/reports/${encodeURIComponent(id)}`);
 export const getRoutes = () => api<ApiRoute[]>("/routes");
+/** Isang route kasama yung stops niya. 404 (ApiError) kapag walang ganung route. */
+export const getRoute = (id: string) => api<ApiRouteDetail>(`/routes/${encodeURIComponent(id)}`);
 export const reviewReport = (id: string, payload: ReviewPayload) =>
   api<{ ok: true }>(`/reports/${encodeURIComponent(id)}/review`, {
     method: "PATCH",
@@ -160,7 +179,31 @@ export const getNotifications = () => api<ApiNotification[]>("/notifications");
 export const markNotificationRead = (id: string) =>
   api<{ ok: true }>(`/notifications/${encodeURIComponent(id)}/read`, { method: "PATCH" });
 
-export const getUsers = () => api<ApiUser[]>("/admin/users");
+// ---- Driver PWA ----
+/** null kapag walang naka-assign na open route sa driver. */
+export const getDriverRoute = () => api<ApiDriverRoute | null>("/driver/route");
+export const updateDriverStop = (stopId: string, status: Exclude<StopStatus, "pending">) =>
+  api<{ ok: true; routeCompleted: boolean }>(`/driver/stops/${encodeURIComponent(stopId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+export const getMe = () => api<ApiMe | null>("/auth/me");
+
+// ---- Account (dispatcher + admin) ----
+/** 400 kapag mali yung current password (hindi 401, para hindi ma-log out yung user). */
+export async function changePassword(currentPassword: string, newPassword: string) {
+  const res = await api<{ ok: true; token?: string }>("/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  // Old token is dead server-side after this; store the fresh one (same way login does) so the user stays logged in.
+  const user = getUser();
+  if (res?.token && user) setSession(res.token, user);
+  return res;
+}
+export const getMyActivity = () => api<ApiActivity[]>("/activity/mine");
+
+export const getUsers =() => api<ApiUser[]>("/admin/users");
 export const setUserStatus = (id: string, status: AccountStatus) =>
   api<{ ok: true }>(`/admin/users/${encodeURIComponent(id)}/status`, { method: "PATCH", body: JSON.stringify({ status }) });
 export const createStaff = (payload: {

@@ -10,10 +10,11 @@ import { ConfirmDialog } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/AsyncState";
 import { MapView } from "@/components/map/MapViewDynamic";
-import { ApiError, assignRoute, getDrivers, getRoutes } from "@/lib/api";
+import { ApiError, assignRoute, getDrivers, getRoute } from "@/lib/api";
 import { distanceText, formatDateTime } from "@/lib/format";
 import { parseRouteLine, shortId } from "@/lib/mappers";
-import type { ApiDriver, ApiRoute } from "@/lib/types";
+import { CATEGORY_LABEL, SEVERITY_LABEL } from "@/lib/types";
+import type { ApiDriver, ApiRoute, ApiRouteDetail, StopStatus } from "@/lib/types";
 import styles from "@/components/ui/data.module.css";
 
 function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Promise<void> }) {
@@ -104,38 +105,57 @@ function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Pr
   );
 }
 
-/** Route detail. The API has no GET /routes/:id, so the route is looked up in GET /routes. */
+// Label at kulay ng bawat stop status (gamit yung existing na tag styles para walang bagong CSS).
+const STOP_STATUS: Record<StopStatus, { label: string; tag: string }> = {
+  pending: { label: "Pending", tag: "" },
+  arrived: { label: "Arrived", tag: styles.tagSuspended },
+  collected: { label: "Collected", tag: styles.tagActive },
+  skipped: { label: "Skipped", tag: styles.tagDeactivated },
+};
+
+/** Route detail: kinukuha na sa GET /routes/:id, kaya kasama na yung mga stop at progress nila. */
 export default function RouteDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const [routes, setRoutes] = useState<ApiRoute[] | null>(null);
+  const [route, setRoute] = useState<ApiRouteDetail | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (showSpinner: boolean) => {
-    if (showSpinner) setRoutes(null);
+    if (showSpinner) { setRoute(null); setLoaded(false); }
     setError(null);
+    setNotFound(false);
     try {
-      setRoutes(await getRoutes());
+      setRoute(await getRoute(String(id)));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not load this route.");
+      // 404 = walang ganung route, 400 = hindi valid na uuid yung nasa URL. Pareho lang "not found" sa user.
+      if (e instanceof ApiError && (e.status === 404 || e.status === 400)) { setRoute(null); setNotFound(true); }
+      else setError(e instanceof ApiError ? e.message : "Could not load this route.");
+    } finally {
+      setLoaded(true);
     }
-  }, []);
+  }, [id]);
   useEffect(() => { void load(true); }, [load]);
 
-  const route = useMemo(() => routes?.find((r) => r.route_id.toLowerCase() === String(id).toLowerCase()) ?? null, [routes, id]);
   const line = useMemo(() => parseRouteLine(route?.route_geojson ?? null), [route]);
 
   const back = <Link href="/dispatcher/routes" className={styles.link}><ArrowLeft size={15} style={{ verticalAlign: -2 }} /> Back to Routes</Link>;
 
-  if (error && !routes) return <div className={styles.stack}>{back}<Card><ErrorState message={error} onRetry={() => void load(true)} /></Card></div>;
-  if (!routes) return <div className={styles.stack}>{back}<Card flush><SkeletonRows rows={5} height={48} /></Card></div>;
-  if (!route) {
+  if (error && !route) return <div className={styles.stack}>{back}<Card><ErrorState message={error} onRetry={() => void load(true)} /></Card></div>;
+  if (!loaded) return <div className={styles.stack}>{back}<Card flush><SkeletonRows rows={5} height={48} /></Card></div>;
+  if (notFound || !route) {
     return (
       <div className={styles.stack}>
         {back}
-        <Card><EmptyState>Route not found. It may be older than the 200 newest routes.</EmptyState></Card>
+        <Card><EmptyState>Route not found.</EmptyState></Card>
       </div>
     );
   }
+
+  // Bilang ng stops per status para sa progress line sa taas ng table.
+  const count = (s: StopStatus) => route.stops.filter((x) => x.stop_status === s).length;
+  const total = route.stops.length;
+  const done = count("collected") + count("skipped");
 
   return (
     <div className={`${styles.stack} ${styles.narrow}`}>
@@ -150,6 +170,7 @@ export default function RouteDetailPage() {
           <dt>Driver</dt><dd>{route.driver_name ?? "Unassigned"}</dd>
           <dt>Assignment</dt><dd>{route.assignment_status ?? "—"}</dd>
           <dt>Stops</dt><dd>{route.stop_count}</dd>
+          <dt>Progress</dt><dd>{done} of {total} stops done</dd>
           <dt>Distance</dt><dd>{distanceText(route.total_distance_km)}</dd>
           <dt>Created</dt><dd>{formatDateTime(route.created_at)}</dd>
         </dl>
@@ -168,9 +189,40 @@ export default function RouteDetailPage() {
           )}
           <p className={styles.note}>
             The line is a straight-line estimate between stops in the order chosen by the server, not a road route.
-            Numbers mark stops in that order. Per-stop details (report, status) are not available from the API, so none are shown here.
+            Numbers mark stops in that order (same numbers as the Stops table below).
           </p>
         </div>
+      </Card>
+
+      <Card flush>
+        <div className={styles.pad}>
+          <SectionTitle title="Stops" />
+          <p className={styles.note} style={{ marginTop: 8 }}>
+            {done} of {total} done ({count("collected")} collected, {count("skipped")} skipped, {count("arrived")} arrived, {count("pending")} pending).
+            {route.status !== "draft" && " Reload the page to see the driver's latest updates."}
+          </p>
+        </div>
+        {total === 0 ? <EmptyState>This route has no stops.</EmptyState> : (
+          <div className={styles.scroll}>
+            <table className={styles.table}>
+              <thead>
+                <tr><th>#</th><th>Report</th><th>Category</th><th>Severity</th><th>Landmark</th><th>Stop status</th></tr>
+              </thead>
+              <tbody>
+                {route.stops.map((s) => (
+                  <tr key={s.stop_id}>
+                    <td className={styles.mono}>{s.stop_sequence}</td>
+                    <td><Link className={styles.link} href={`/dispatcher/reports/${s.report_id}`}>{shortId(s.report_id)}</Link></td>
+                    <td>{CATEGORY_LABEL[s.category] ?? s.category}</td>
+                    <td>{SEVERITY_LABEL[s.severity ?? "unassessed"] ?? "Unassessed"}</td>
+                    <td className={styles.muted}>{s.landmark || "—"}</td>
+                    <td><span className={`${styles.tag} ${STOP_STATUS[s.stop_status]?.tag ?? ""}`}>{STOP_STATUS[s.stop_status]?.label ?? s.stop_status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       {route.status === "draft" && <AssignCard route={route} onChanged={() => load(false)} />}

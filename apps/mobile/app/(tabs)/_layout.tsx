@@ -1,9 +1,14 @@
+// SPDX-License-Identifier: HAU
+import { useEffect } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Tabs, router } from "expo-router";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bell, Camera, ClipboardList, House, User, type LucideIcon } from "lucide-react-native";
+import { fetchNotifications, useUnreadCount } from "@/lib/notifications";
 import { colors, fonts } from "@/theme";
+
+const UNREAD_POLL_MS = 60_000;
 
 const TABS: Record<string, { label: string; icon: LucideIcon }> = {
   index: { label: "Home", icon: House },
@@ -15,7 +20,16 @@ const TABS: Record<string, { label: string; icon: LucideIcon }> = {
 /** "BottomTabBar" from Figma: 4 tabs + raised green Report button in the middle. */
 function BottomTabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
-  const unread = 2; // TODO(team): count from GET /api/notifications
+  const unread = useUnreadCount();
+
+  // Kinukuha yung unread count pag-open ng tabs, tuwing lilipat ng tab, at every 60 seconds.
+  // Kapag nag-fail (hal. walang net), hayaan lang; yung dating count muna ang naka-display.
+  useEffect(() => {
+    const check = () => { fetchNotifications().catch(() => {}); };
+    check();
+    const timer = setInterval(check, UNREAD_POLL_MS);
+    return () => clearInterval(timer);
+  }, [state.index]);
 
   const renderTab = (routeName: string) => {
     const index = state.routes.findIndex((r) => r.name === routeName);
@@ -27,7 +41,7 @@ function BottomTabBar({ state, navigation }: BottomTabBarProps) {
         <View>
           <Icon size={24} color={color} strokeWidth={1.8} />
           {routeName === "alerts" && unread > 0 && (
-            <View style={styles.badge}><Text style={styles.badgeText}>{unread}</Text></View>
+            <View style={styles.badge}><Text style={styles.badgeText}>{unread > 9 ? "9+" : unread}</Text></View>
           )}
         </View>
         <Text style={[styles.label, { color }]}>{label}</Text>

@@ -4,39 +4,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/AsyncState";
 import { ApiError, getAuditLogs } from "@/lib/api";
+import { actionLabel, entityLabel } from "@/lib/auditLabels";
 import { formatDateTime } from "@/lib/format";
 import { shortId } from "@/lib/mappers";
 import type { ApiAuditLog } from "@/lib/types";
 import styles from "@/components/ui/data.module.css";
-
-const ACTION_LABEL: Record<string, string> = {
-  login: "Signed in",
-  logout: "Signed out",
-  status_change: "Report status changed",
-  route_created: "Route created",
-  route_assigned: "Route assigned",
-  user_suspended: "User suspended",
-  user_active: "User activated",
-  user_deactivated: "User deactivated",
-  user_created_dispatcher: "Dispatcher account created",
-  user_created_driver: "Driver account created",
-  user_created_admin: "Admin account created",
-  role_changed_citizen: "Role changed to citizen",
-  role_changed_dispatcher: "Role changed to dispatcher",
-  role_changed_driver: "Role changed to driver",
-  role_changed_admin: "Role changed to admin",
-};
-
-function actionLabel(action: string): string {
-  if (ACTION_LABEL[action]) return ACTION_LABEL[action];
-  const text = action.replace(/_/g, " ").trim();
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : action;
-}
-
-const ENTITY_LABEL: Record<string, string> = {
-  user: "User", route: "Route", route_stop: "Route stop", waste_report: "Waste report",
-};
-const entityLabel = (t: string) => ENTITY_LABEL[t] ?? t.replace(/_/g, " ");
 
 /** "Admin / Audit Logs": GET /admin/audit-logs (newest 200). */
 export default function AuditLogsPage() {

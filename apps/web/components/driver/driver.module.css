@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: HAU */
+/* Driver PWA styles. Mobile-first: isang 420px column lang, malalaki yung touch targets (min 48px). */
+
+.app { min-height: 100vh; min-height: 100dvh; background: var(--cs-bg); }
+/* May padding sa baba para hindi matakpan ng tab bar yung laman ng page. */
+.main {
+  max-width: 420px; margin: 0 auto; padding: 20px 16px calc(92px + env(safe-area-inset-bottom));
+  display: grid; gap: 16px; align-content: start;
+}
+
+/* ---------- Bottom tab bar ---------- */
+.tabBar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 500;
+  background: var(--cs-surface); border-top: 0.8px solid var(--cs-border);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.tabBarInner { max-width: 420px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
+.tab {
+  min-height: 60px; display: grid; place-items: center; align-content: center; gap: 4px;
+  color: var(--cs-muted); font-family: var(--font-heading); font-weight: 600; font-size: 11px;
+}
+.tabActive { color: var(--cs-green); }
+
+/* ---------- Page header ---------- */
+.header { display: grid; gap: 2px; }
+.title { font-size: 22px; font-weight: 700; line-height: 30px; }
+.subtitle { color: var(--cs-muted); font-size: 14px; margin: 0; }
+.backLink {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding-right: 12px;
+  color: var(--cs-green); font-family: var(--font-heading); font-weight: 600; font-size: 14px;
+}
+
+/* ---------- Cards ---------- */
+.card {
+  background: var(--cs-surface); border: 0.8px solid var(--cs-border); border-radius: var(--r-lg);
+  padding: 16px; display: grid; gap: 14px;
+}
+.cardHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cardTitle { font-size: 17px; font-weight: 700; }
+.muted { color: var(--cs-muted); margin: 0; font-size: 13px; line-height: 19.5px; }
+
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stat { background: var(--cs-bg); border-radius: var(--r-md); padding: 12px 8px; text-align: center; }
+.statValue { font-family: var(--font-heading); font-weight: 700; font-size: 20px; line-height: 26px; }
+.statLabel { color: var(--cs-muted); font-size: 12px; margin-top: 2px; }
+
+.progress { height: 8px; border-radius: var(--r-pill); background: var(--cs-subtle); overflow: hidden; }
+.progressFill { height: 100%; background: var(--cs-green); border-radius: var(--r-pill); }
+
+/* ---------- Empty state ---------- */
+.empty {
+  background: var(--cs-surface); border: 0.8px dashed var(--cs-border); border-radius: var(--r-lg);
+  padding: 36px 20px; display: grid; gap: 10px; justify-items: center; text-align: center;
+}
+.emptyIcon {
+  width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--cs-green-soft); color: var(--cs-green);
+}
+.emptyTitle { font-size: 17px; font-weight: 700; }
+
+/* ---------- Stop list (Route page) ---------- */
+.stopList { display: grid; gap: 10px; }
+.stopRow {
+  display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 12px 14px;
+  background: var(--cs-surface); border: 0.8px solid var(--cs-border); border-radius: var(--r-md);
+}
+.stopRow:active { background: var(--cs-subtle); }
+.stopNum {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; font-family: var(--font-heading); font-weight: 700; font-size: 14px;
+}
+.stopText { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.stopName { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Stop detail ---------- */
+.photo {
+  width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block;
+  border-radius: var(--r-md); background: var(--cs-subtle);
+}
+.photoEmpty {
+  width: 100%; aspect-ratio: 4 / 3; border-radius: var(--r-md); background: var(--cs-subtle);
+  display: grid; place-items: center; align-content: center; gap: 6px; color: var(--cs-muted); font-size: 13px;
+}
+.rows { display: grid; gap: 12px; margin: 0; }
+.row { display: grid; gap: 2px; }
+.row dt { color: var(--cs-muted); font-size: 12px; }
+.row dd { margin: 0; font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r-pill);
+  background: var(--cs-subtle); font-family: var(--font-heading); font-weight: 600; font-size: 12px; line-height: 18px;
+}
+.chipDot { width: 8px; height: 8px; border-radius: 50%; }
+
+.actions { display: grid; gap: 10px; }
+/* Mas mataas kaysa sa normal na button (52px) para madaling pindutin kahit naka-gloves. */
+.actions button, .modalButtons button { height: 56px; font-size: 16px; }
+.modalButtons { display: grid; gap: 10px; margin-top: 18px; }
+
+.banner { padding: 12px 14px; border-radius: var(--r-md); font-size: 14px; line-height: 21px; font-weight: 600; }
+.bannerOk { background: var(--st-resolved-bg); color: var(--st-resolved); }
+.bannerErr { background: var(--st-rejected-bg); color: var(--st-rejected); }
+
+/* ---------- Alerts ---------- */
+.alert {
+  width: 100%; text-align: left; display: flex; gap: 12px; align-items: flex-start; min-height: 64px; padding: 14px;
+  background: var(--cs-surface); border: 0.8px solid var(--cs-border); border-radius: var(--r-md); color: var(--cs-ink);
+}
+.alertUnread { border-color: var(--cs-green); background: var(--cs-green-soft); }
+.alertDot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--cs-green); }
+.alertDotRead { background: transparent; }
+.alertMsg { font-size: 14px; line-height: 21px; }
+
+/* ---------- Profile ---------- */
+.avatar {
+  width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--cs-green); color: #fff; font-family: var(--font-heading); font-weight: 700; font-size: 26px;
+}
+.profileHead { display: flex; align-items: center; gap: 14px; }

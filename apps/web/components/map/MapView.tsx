@@ -29,6 +29,10 @@ export interface MapViewProps {
   /** Route line as [lat, lng][]; vertex i is drawn as stop i+1 when `numbered`. */
   line?: [number, number][] | null;
   numbered?: boolean;
+  /** Driver PWA: kulay ng bawat numbered stop (same order as `line`). Default is CitySweep green. */
+  stopColors?: string[];
+  /** Driver PWA: kapag meron nito, tap sa numbered stop = tawag dito (walang popup). */
+  onStopClick?: (index: number) => void;
   /** Points to fit the view to; when empty the map stays on the default Sapang Biabas view. */
   fit?: [number, number][];
 }
@@ -57,19 +61,24 @@ function clusterIcon(c: MapCluster) {
   });
 }
 
-function stopIcon(n: number) {
+function stopIcon(n: number, color = "#2e9e5b") {
   return divIcon({
     className: "cs-div-icon",
     iconSize: [26, 26],
     iconAnchor: [13, 13],
-    html: `<div style="width:26px;height:26px;border-radius:50%;background:#2e9e5b;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);color:#fff;font:700 12px/22px sans-serif;text-align:center">${n}</div>`,
+    html: `<div style="width:26px;height:26px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);color:#fff;font:700 12px/22px sans-serif;text-align:center">${n}</div>`,
   });
 }
 
 /** Leaflet map (client only: load through MapViewDynamic). Reusable by the driver PWA. */
-export default function MapView({ height, interactive = true, heat, clusters, line, numbered, fit }: MapViewProps) {
+export default function MapView({
+  height, interactive = true, heat, clusters, line, numbered, stopColors, onStopClick, fit,
+}: MapViewProps) {
   const icons = useMemo(() => (clusters ?? []).map(clusterIcon), [clusters]);
-  const stops = useMemo(() => (numbered && line ? line.map((_, i) => stopIcon(i + 1)) : []), [numbered, line]);
+  const stops = useMemo(
+    () => (numbered && line ? line.map((_, i) => stopIcon(i + 1, stopColors?.[i])) : []),
+    [numbered, line, stopColors],
+  );
 
   return (
     <MapContainer
@@ -94,8 +103,15 @@ export default function MapView({ height, interactive = true, heat, clusters, li
 
       {line && line.length >= 2 && <Polyline positions={line} pathOptions={{ color: "#2e9e5b", weight: 4, opacity: 0.85 }} />}
       {line && stops.map((icon, i) => (
-        <Marker key={i} position={line[i]} icon={icon} interactive={interactive}>
-          <Popup>Stop {i + 1}</Popup>
+        <Marker
+          key={i}
+          position={line[i]}
+          icon={icon}
+          interactive={interactive}
+          title={`Stop ${i + 1}`}
+          eventHandlers={onStopClick ? { click: () => onStopClick(i) } : undefined}
+        >
+          {!onStopClick && <Popup>Stop {i + 1}</Popup>}
         </Marker>
       ))}
 

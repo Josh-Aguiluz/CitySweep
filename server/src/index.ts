@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: HAU
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -10,6 +11,10 @@ import { usersRouter } from "./routes/users.routes.js";
 import { notificationsRouter } from "./routes/notifications.routes.js";
 
 const app = express();
+// Kapag may proxy sa harap (TRUST_PROXY=1 sa deployment), IP ng totoong client yung req.ip, hindi
+// yung sa proxy. Kung hindi, iisang rate limit bucket lang ang lahat ng user sa login/register.
+// Naka-off by default (0), kaya walang nagbabago sa local dev.
+if (config.trustProxy > 0) app.set("trust proxy", config.trustProxy);
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigins.length ? config.corsOrigins : true }));
 app.use(express.json({ limit: "1mb" }));

@@ -1,15 +1,17 @@
+// SPDX-License-Identifier: HAU
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight, MapPin } from "lucide-react-native";
 import { colors, fonts, radius } from "@/theme";
 import { CATEGORY_LABEL, type MyReport } from "@/lib/types";
-import { formatDate } from "@/lib/mock-data";
+import { formatDate } from "@/lib/format";
 import { StatusBadge } from "./StatusBadge";
 
 /** "ReportCard" component in Figma (Home + My Reports). */
 export function ReportCard({ report, onPress }: { report: MyReport; onPress?: () => void }) {
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && { opacity: 0.85 }]}>
-      <Image source={report.thumbnail} style={styles.thumb} />
+      {/* Kapag walang photo link (hal. hindi na-sign), gray box na lang yung thumbnail */}
+      {report.thumbnail ? <Image source={report.thumbnail} style={styles.thumb} /> : <View style={styles.thumb} />}
       <View style={styles.body}>
         <Text style={styles.title} numberOfLines={1}>{CATEGORY_LABEL[report.category]}</Text>
         <View style={styles.row}>

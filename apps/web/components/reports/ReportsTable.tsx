@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/Card";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { CATEGORY_LABEL, SEVERITY_LABEL, type WasteReportRow } from "@/lib/types";
 import { formatDate } from "@/lib/format";
+import { PLACEHOLDER_THUMB } from "@/lib/mappers";
 import styles from "./reports.module.css";
 
 /** Severity shown in the table: the dispatcher's verified level wins over the AI estimate. */
@@ -22,12 +23,27 @@ interface Props {
   onPageChange: (page: number) => void;
   sortDesc: boolean;
   onToggleSort: () => void;
+  loading?: boolean;            // true habang kinukuha yung bagong page (naka-dim lang yung lumang rows)
 }
 
-export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortDesc, onToggleSort }: Props) {
+/**
+ * Mga page number na ipapakita. Kapag marami na (hal. 50 pages sa 1,000 reports), first, last at
+ * yung mga katabi lang ng current page; 0 = "…" (may nilaktawan).
+ */
+function pageList(page: number, pageCount: number): number[] {
+  if (pageCount <= 7) return Array.from({ length: pageCount }, (_, i) => i + 1);
+  const out: number[] = [];
+  for (let n = 1; n <= pageCount; n++) {
+    if (n === 1 || n === pageCount || Math.abs(n - page) <= 1) out.push(n);
+    else if (out[out.length - 1] !== 0) out.push(0);
+  }
+  return out;
+}
+
+export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortDesc, onToggleSort, loading = false }: Props) {
   return (
     <Card flush>
-      <div className={styles.scroll}>
+      <div className={styles.scroll} aria-busy={loading} style={loading ? { opacity: 0.55 } : undefined}>
         <table className={styles.table}>
           <colgroup>
             {COLS.map((w, i) => <col key={i} style={{ width: w }} />)}
@@ -54,7 +70,11 @@ export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortD
               <tr key={r.id}>
                 <td>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={r.thumbnailUrl} alt="" className={styles.thumb} />
+                  <img
+                    src={r.thumbnailUrl} alt="" className={styles.thumb} loading="lazy"
+                    // 1 hour lang valid yung signed link, kaya kapag hindi na nag-load, placeholder na lang.
+                    onError={(e) => { if (!e.currentTarget.src.endsWith(PLACEHOLDER_THUMB)) e.currentTarget.src = PLACEHOLDER_THUMB; }}
+                  />
                 </td>
                 <td className={styles.reportId}>{r.label}</td>
                 <td>{CATEGORY_LABEL[r.category]}</td>
@@ -92,7 +112,9 @@ export function ReportsTable({ rows, total, page, pageCount, onPageChange, sortD
           >
             <ChevronLeft size={16} />
           </button>
-          {Array.from({ length: pageCount }, (_, i) => i + 1).map((n) => (
+          {pageList(page, pageCount).map((n, i) => n === 0 ? (
+            <span key={`gap-${i}`} aria-hidden style={{ padding: "0 4px" }}>…</span>
+          ) : (
             <button
               key={n} type="button"
               className={`${styles.pageBtn} ${n === page ? styles.pageActive : ""}`}

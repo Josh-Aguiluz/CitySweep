@@ -34,10 +34,16 @@ export default function ReviewStep() {
     const { clientUuid } = draft;
     try {
       await enqueueReport(draft); // always save locally first — never lose a report
-    } catch {
+    } catch (err) {
       // Hindi na-save sa phone (hal. puno na yung storage). Wag i-reset yung draft para hindi mawala.
       setSubmitting(false);
-      Alert.alert("Could not save the report", "Please free up some space on your phone and try again.");
+      // Naka-tag sa user yung bawat naka-queue na report, kaya kailangan may naka-login talaga
+      // (hal. yung dev "empty login" shortcut, walang account yun).
+      const noLogin = (err as Error).message === "not_logged_in";
+      Alert.alert(
+        "Could not save the report",
+        noLogin ? "Please log in again, then submit the report." : "Please free up some space on your phone and try again.",
+      );
       return;
     }
 

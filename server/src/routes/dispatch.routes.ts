@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: HAU
 import { Router } from "express";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool, query } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { statusMessage } from "../services/notifications.js";
+import { resolvePhotoUrls } from "../services/storage.js";
 
 /** Routes & Dispatch + Driver endpoints + dashboard stats. */
 export const dispatchRouter = Router();
@@ -135,11 +137,17 @@ dispatchRouter.post("/routes", requireRole("dispatcher"), async (req, res) => {
   }
 });
 
-// GET /api/routes — route list with stop count and assigned driver
+// "Done" na yung stop kapag collected or skipped na (tapos na siyang puntahan ng driver). Parehong
+// bilang ito sa ginagamit ng PATCH /driver/stops/:id para malaman kung tapos na yung buong route.
+const DONE_STOP_COUNT_SQL = `(SELECT COUNT(*)::int FROM tbl_route_stops s
+                               WHERE s.route_id = r.route_id AND s.stop_status IN ('collected', 'skipped'))`;
+
+// GET /api/routes — route list with stop count, done stop count and assigned driver
 dispatchRouter.get("/routes", requireRole("dispatcher", "admin"), async (_req, res) => {
   const { rows } = await query(
     `SELECT r.route_id, r.status, r.total_distance_km, r.created_at, ST_AsGeoJSON(r.route_geometry) AS route_geojson,
             (SELECT COUNT(*)::int FROM tbl_route_stops s WHERE s.route_id = r.route_id) AS stop_count,
+            ${DONE_STOP_COUNT_SQL} AS done_stop_count,
             a.driver_id, u.full_name AS driver_name, a.assignment_status
        FROM tbl_routes r
        LEFT JOIN tbl_dispatch_assignments a ON a.route_id = r.route_id
@@ -147,6 +155,35 @@ dispatchRouter.get("/routes", requireRole("dispatcher", "admin"), async (_req, r
       ORDER BY r.created_at DESC LIMIT 200`,
   );
   res.json(rows);
+});
+
+// GET /api/routes/:id — isang route lang, kasama na yung mga stop niya (para sa dispatcher route detail).
+// Same fields sa list sa taas, plus `stops` na naka-sort ayon sa stop_sequence.
+dispatchRouter.get("/routes/:id", requireRole("dispatcher", "admin"), async (req, res) => {
+  const routeId = z.string().uuid().safeParse(req.params.id);
+  if (!routeId.success) return res.status(400).json({ error: "Invalid route id" });
+
+  const { rows } = await query(
+    `SELECT r.route_id, r.status, r.total_distance_km, r.created_at, ST_AsGeoJSON(r.route_geometry) AS route_geojson,
+            (SELECT COUNT(*)::int FROM tbl_route_stops s WHERE s.route_id = r.route_id) AS stop_count,
+            ${DONE_STOP_COUNT_SQL} AS done_stop_count,
+            a.driver_id, u.full_name AS driver_name, a.assignment_status,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                       'stop_id', s.stop_id, 'stop_sequence', s.stop_sequence, 'stop_status', s.stop_status,
+                       'report_id', w.report_id, 'category', w.category, 'landmark', w.landmark,
+                       'severity', COALESCE(w.dispatcher_verified_severity::text, w.ai_severity_level::text))
+                     ORDER BY s.stop_sequence)
+                FROM tbl_route_stops s JOIN tbl_waste_reports w ON w.report_id = s.report_id
+               WHERE s.route_id = r.route_id), '[]'::json) AS stops
+       FROM tbl_routes r
+       LEFT JOIN tbl_dispatch_assignments a ON a.route_id = r.route_id
+       LEFT JOIN tbl_users u ON u.user_id = a.driver_id
+      WHERE r.route_id = $1`,
+    [routeId.data],
+  );
+  if (!rows[0]) return res.status(404).json({ error: "Route not found" });
+  res.json(rows[0]);
 });
 
 // GET /api/drivers — active drivers for the assign dropdown
@@ -198,12 +235,31 @@ dispatchRouter.post("/routes/:id/assign", requireRole("dispatcher"), async (req,
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "Driver already has an open route" });
     }
+    // Security review M5: habang draft pa yung route, pwede pang ma-reject o ma-mark as duplicate yung
+    // report niya. Dati, pag in-assign yung route, nao-overwrite yung rejection at nagiging "assigned"
+    // ulit. Kaya chine-check ulit dito na "validated" pa lahat. Naka-FOR UPDATE para hindi makasingit
+    // yung review habang tumatakbo itong transaction.
+    const stops = await client.query<{ report_id: string; status: string }>(
+      `SELECT w.report_id, w.status
+         FROM tbl_route_stops s JOIN tbl_waste_reports w ON w.report_id = s.report_id
+        WHERE s.route_id = $1
+        ORDER BY w.report_id
+          FOR UPDATE OF w`,
+      [routeId.data],
+    );
+    const notValidated = stops.rows.filter((s) => s.status !== "validated").map((s) => s.report_id);
+    if (notValidated.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "Some reports on this route are no longer validated. Create a new route without them.",
+        invalidReportIds: notValidated,
+      });
+    }
     const a = await client.query(
       `INSERT INTO tbl_dispatch_assignments (route_id, driver_id) VALUES ($1, $2) RETURNING assignment_id`,
       [routeId.data, body.data.driverId],
     );
     await client.query(`UPDATE tbl_routes SET status = 'dispatched' WHERE route_id = $1`, [routeId.data]);
-    const stops = await client.query(`SELECT report_id FROM tbl_route_stops WHERE route_id = $1`, [routeId.data]);
     for (const s of stops.rows) await setReportStatus(client, s.report_id, "assigned", req.user!.userId);
     await client.query(
       `INSERT INTO tbl_audit_logs (user_id, action, entity_type, entity_id) VALUES ($1, 'route_assigned', 'route', $2)`,
@@ -229,6 +285,10 @@ dispatchRouter.get("/driver/route", requireRole("driver"), async (req, res) => {
                        'stop_id', s.stop_id, 'stop_sequence', s.stop_sequence, 'stop_status', s.stop_status,
                        'planned_arrival', s.planned_arrival, 'actual_arrival', s.actual_arrival,
                        'report_id', w.report_id, 'category', w.category, 'landmark', w.landmark,
+                       'description', w.description,
+                       'severity', COALESCE(w.dispatcher_verified_severity::text, w.ai_severity_level::text),
+                       'photo_url', (SELECT p.photo_url FROM tbl_report_photos p
+                                      WHERE p.report_id = w.report_id ORDER BY p.uploaded_at LIMIT 1),
                        'latitude', ST_Y(w.location_geometry), 'longitude', ST_X(w.location_geometry))
                      ORDER BY s.stop_sequence)
                 FROM tbl_route_stops s JOIN tbl_waste_reports w ON w.report_id = s.report_id
@@ -238,7 +298,15 @@ dispatchRouter.get("/driver/route", requireRole("driver"), async (req, res) => {
       ORDER BY a.assigned_at DESC LIMIT 1`,
     [req.user!.userId],
   );
-  res.json(rows[0] ?? null);
+  const route = rows[0];
+  if (!route) return res.json(null);
+  // Hindi nakakabasa ng GET /reports/:id yung driver, kaya dito na natin isinasama yung severity,
+  // description at unang photo ng bawat stop. Private yung bucket kaya signed link yung ibinabalik
+  // (null kapag walang photo o hindi na-sign).
+  const stops = route.stops as { photo_url: string | null }[];
+  const links = await resolvePhotoUrls(stops.map((s) => s.photo_url ?? ""));
+  stops.forEach((s, i) => { s.photo_url = s.photo_url ? links[i] : null; });
+  res.json(route);
 });
 
 // PATCH /api/driver/stops/:id — mark a stop arrived / collected / skipped
@@ -277,6 +345,11 @@ dispatchRouter.patch("/driver/stops/:id", requireRole("driver"), async (req, res
     );
     if (body.data.status === "arrived") await setReportStatus(client, stop.report_id, "in_progress", userId);
     if (body.data.status === "collected") await setReportStatus(client, stop.report_id, "resolved", userId);
+    // Security review M4: kapag ni-skip, hindi nakolekta yung basura. Ibinabalik natin sa "validated"
+    // (may status history row at notification, gawa ng setReportStatus) para maisama ulit sa bagong
+    // route. Dati naiiwan siyang "assigned" / "in_progress" habambuhay.
+    // Note: maisasama lang siya ulit kapag completed na yung route na ito (check sa POST /routes).
+    if (body.data.status === "skipped") await setReportStatus(client, stop.report_id, "validated", userId);
 
     // Assignment / route progress
     const left = await client.query(
@@ -301,6 +374,18 @@ dispatchRouter.patch("/driver/stops/:id", requireRole("driver"), async (req, res
   } finally {
     client.release();
   }
+});
+
+// GET /api/activity/mine — "My Activity": sariling audit log entries lang ng naka-login na staff
+// (latest 100). Yung buong audit log, sa admin lang (GET /api/admin/audit-logs).
+dispatchRouter.get("/activity/mine", requireRole("dispatcher", "admin"), async (req, res) => {
+  const { rows } = await query(
+    `SELECT audit_id, action, entity_type, entity_id, logged_at
+       FROM tbl_audit_logs WHERE user_id = $1
+      ORDER BY logged_at DESC LIMIT 100`,
+    [req.user!.userId],
+  );
+  res.json(rows);
 });
 
 // GET /api/stats — dashboard KPIs

@@ -1,15 +1,22 @@
+// SPDX-License-Identifier: HAU
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Camera, ChevronRight, MapPin } from "lucide-react-native";
+import { ConnectivityPill } from "@/components/ConnectivityPill";
 import { ReportCard } from "@/components/ReportCard";
-import { mockMyReports, mockUser } from "@/lib/mock-data";
+import { EmptyState, ErrorState, LoadingState, StaleBanner } from "@/components/ScreenState";
+import { getMe, getMyReports } from "@/lib/api";
+import { firstName } from "@/lib/format";
+import { useApiData } from "@/lib/useApiData";
 import { colors, fonts, radius, shadow } from "@/theme";
 
 /** Figma: "HOME PAGE" (node 22:321) */
 export default function HomeScreen() {
-  // TODO(team): replace mock data with GET /api/reports/mine
-  const reports = mockMyReports;
+  const me = useApiData(getMe); // greeting
+  const mine = useApiData(getMyReports); // stats + recent reports, parehong galing sa GET /reports/mine
+
+  const reports = mine.data ?? [];
   const count = (s: string[]) => reports.filter((r) => s.includes(r.status)).length;
   const stats = [
     { value: count(["submitted", "under_validation", "validated"]), label: "Pending", color: "#64748b" },
@@ -17,20 +24,25 @@ export default function HomeScreen() {
     { value: count(["resolved"]), label: "Resolved", color: colors.green },
   ];
 
+  // Habang naglo-load pa yung pangalan, "…" muna. Kapag nag-fail, generic na "Citizen" na lang.
+  const name = me.data ? firstName(me.data.full_name) : me.loading ? "…" : "Citizen";
+
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
       <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
         <View style={styles.hero}>
           <View style={{ flex: 1 }}>
             <Text style={styles.hello}>Hello,</Text>
-            <Text style={styles.name}>{mockUser.firstName}</Text>
+            <Text style={styles.name} numberOfLines={1}>{name}</Text>
             <View style={styles.locRow}>
               <MapPin size={13} color="rgba(255,255,255,0.8)" />
               <Text style={styles.loc}>Barangay Sapang Biabas, Mabalacat City</Text>
             </View>
+            {/* Online / Offline + ilan pa yung hindi naipapadalang report */}
+            <View style={styles.net}><ConnectivityPill /></View>
           </View>
           <Pressable style={styles.avatar} onPress={() => router.push("/(tabs)/profile")}>
-            <Text style={styles.avatarText}>{mockUser.firstName[0]}</Text>
+            <Text style={styles.avatarText}>{me.data ? name.charAt(0).toUpperCase() : ""}</Text>
           </Pressable>
         </View>
 
@@ -48,7 +60,8 @@ export default function HomeScreen() {
         <View style={styles.stats}>
           {stats.map((s) => (
             <View key={s.label} style={styles.stat}>
-              <Text style={[styles.statValue, { color: s.color }]}>{s.value}</Text>
+              {/* "–" muna hangga't wala pang data, para hindi magmukhang 0 talaga yung reports */}
+              <Text style={[styles.statValue, { color: s.color }]}>{mine.data ? s.value : "–"}</Text>
               <Text style={styles.statLabel}>{s.label}</Text>
             </View>
           ))}
@@ -59,9 +72,21 @@ export default function HomeScreen() {
           <Pressable onPress={() => router.push("/(tabs)/reports")}><Text style={styles.seeAll}>See All</Text></Pressable>
         </View>
         <View style={styles.list}>
-          {reports.slice(0, 3).map((r) => (
-            <ReportCard key={r.id} report={r} onPress={() => router.push(`/reports/${r.id}`)} />
-          ))}
+          {mine.loading ? (
+            <LoadingState label="Loading your reports…" />
+          ) : !mine.data ? (
+            <ErrorState message={mine.error ?? "Could not load your reports."} onRetry={mine.retry} />
+          ) : (
+            <>
+              {mine.error && <StaleBanner message={mine.error} />}
+              {reports.length === 0 && (
+                <EmptyState title="No reports yet" text="Tap Report Waste to send your first report." />
+              )}
+              {reports.slice(0, 3).map((r) => (
+                <ReportCard key={r.id} report={r} onPress={() => router.push(`/reports/${r.id}`)} />
+              ))}
+            </>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -75,6 +100,7 @@ const styles = StyleSheet.create({
   name: { fontFamily: fonts.heading, fontSize: 24, lineHeight: 36, color: "#fff" },
   locRow: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2 },
   loc: { fontFamily: fonts.body, fontSize: 12, lineHeight: 18, color: "rgba(255,255,255,0.8)" },
+  net: { marginTop: 8 },
   avatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: "rgba(255,255,255,0.2)", alignItems: "center", justifyContent: "center" },
   avatarText: { fontFamily: fonts.heading, fontSize: 18, color: "#fff" },
   cta: { backgroundColor: colors.bg, paddingHorizontal: 20 },

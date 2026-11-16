@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: HAU
 import { useState } from "react";
 import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Link, router } from "expo-router";
@@ -6,6 +7,7 @@ import { Lock, Mail } from "lucide-react-native";
 import { TextField } from "@/components/TextField";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { login, setToken } from "@/lib/api";
+import { errorMessage } from "@/lib/useApiData";
 import { colors, fonts } from "@/theme";
 
 /** Figma: "LOGIN" (node 18:6) */
@@ -16,16 +18,18 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
 
   async function onLogin() {
+    // TEMP (dev build lang): empty login para ma-click through yung UI kahit walang server.
+    // Walang token dito, kaya error state ang lalabas sa mga screen. Tanggalin bago mag-UAT.
+    if (__DEV__ && identifier === "" && password === "") return router.replace("/(tabs)");
+
     setError(null);
     setLoading(true);
     try {
       const res = await login(identifier.trim(), password);
-      await setToken(res.token);
+      await setToken(res.token); // naka-save sa secure store, kaya hindi na kailangang mag-login ulit
       router.replace("/(tabs)");
     } catch (e) {
-      // TEMP: lets you click through the UI before the server is running. Remove before UAT.
-      if (__DEV__ && identifier === "" && password === "") return router.replace("/(tabs)");
-      setError((e as Error).message);
+      setError(errorMessage(e));
     } finally {
       setLoading(false);
     }

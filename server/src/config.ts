@@ -9,10 +9,41 @@ function required(name: string, fallback?: string): string {
   return value;
 }
 
+// Security review M7: kapag maikli yung secret, kayang hulaan offline gamit ang isang token lang,
+// tapos makakagawa na ng token para sa kahit sinong user (pati admin). Kaya ayaw mag-start ng server
+// kapag kulang sa 32 characters. Hindi natin pini-print yung mismong value, haba lang.
+const JWT_SECRET_MIN_LENGTH = 32;
+function jwtSecret(): string {
+  const value = required("JWT_SECRET");
+  if (value.length < JWT_SECRET_MIN_LENGTH) {
+    throw new Error(
+      `JWT_SECRET is too short (${value.length} characters). It must be at least ${JWT_SECRET_MIN_LENGTH} ` +
+        `characters. Generate one with "openssl rand -hex 64" and put it in server/.env.`,
+    );
+  }
+  return value;
+}
+
+// Security review M1: ilang proxy ang nasa harap ng server (Render, Railway, nginx...). Dito kinukuha
+// ng Express yung totoong IP ng client para sa rate limit. Default 0 = walang proxy (local dev).
+// Number lang ang tinatanggap: yung "true" ay nagtitiwala sa kahit anong X-Forwarded-For, kaya
+// kayang pekein ng client yung IP niya at lusutan yung rate limit.
+function trustProxy(): number {
+  const raw = (process.env.TRUST_PROXY ?? "").trim();
+  if (raw === "") return 0;
+  if (!/^\d{1,2}$/.test(raw)) {
+    throw new Error(
+      `TRUST_PROXY must be the number of proxies in front of the server (0 = none, 1 = one proxy). Got "${raw}".`,
+    );
+  }
+  return Number(raw);
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 4000),
+  trustProxy: trustProxy(),
   databaseUrl: required("DATABASE_URL"),
-  jwtSecret: required("JWT_SECRET"),
+  jwtSecret: jwtSecret(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "1h",
   corsOrigins: (process.env.CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   ai: {
