@@ -18,7 +18,8 @@
     "perf:test": "tsx scripts/perf-test.ts",
     "cleanup:tester": "tsx scripts/cleanup-tester-data.ts",
     "cleanup:apitest": "tsx scripts/cleanup-api-test-reports.ts",
-    "check:routes": "tsx scripts/route-state-checks.ts"
+    "check:routes": "tsx scripts/route-state-checks.ts",
+    "check:all": "tsx scripts/regression-checks.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
