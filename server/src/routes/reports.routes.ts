@@ -310,6 +310,14 @@ reportsRouter.patch("/:id/review", requireRole("dispatcher"), async (req, res) =
         .status(409)
         .json({ error: `Report is already ${oldStatus.replace("_", " ")} and can no longer be reviewed` });
     }
+    // Tapos na yung review ng rejected / duplicate na report. Dati pwede pa silang ibalik sa "validated"
+    // (o palitan ng ibang decision) kapag diretsong tinawag yung API, kahit tago na yung buttons sa web.
+    // Yung "validated" pwede pa ring i-review ulit (hal. papalitan lang yung severity), gaya ng dati.
+    if (oldStatus === "rejected" || oldStatus === "duplicate") {
+      await client.query("ROLLBACK");
+      const label = oldStatus === "duplicate" ? "marked as a duplicate" : "rejected";
+      return res.status(409).json({ error: `Report was already ${label} and cannot be reviewed again` });
+    }
     if (decision === "duplicate") {
       if (!locked.rows.some((r) => r.report_id === duplicateOf!.toLowerCase())) {
         await client.query("ROLLBACK");

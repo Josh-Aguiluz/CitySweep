@@ -221,9 +221,14 @@ try {
 
   // ---------- Check 8: sabay na na-collect yung huling dalawang stop -> dapat completed yung route ----------
   // Tapusin muna yung lumang route (C na lang yung natitira) para malibre yung driver, tapos bagong
-  // route na may 2 stop (A at B; ibinabalik muna si B sa validated gamit yung review).
+  // route na may 2 stop (A at B). Rejected si B mula sa check 2, at 409 na ngayon yung review ng
+  // rejected na report, kaya diretso sa database siya ibinabalik sa validated (setup lang ito).
   const collectC = await api("PATCH", `/driver/stops/${(mine.body?.stops ?? []).find((s: { report_id: string }) => s.report_id === C)?.stop_id}`, driver, { status: "collected" });
-  const revalidate = await api("PATCH", `/reports/${B}/review`, dispatcher, { verifiedSeverity: "medium", decision: "validated" });
+  const backToValidated = await client.query(
+    `UPDATE tbl_waste_reports SET status = 'validated', updated_at = NOW() WHERE report_id = $1 AND status = 'rejected'`,
+    [B],
+  );
+  const revalidate = { status: backToValidated.rowCount === 1 ? 200 : 0 };
   const delWinner = await api("DELETE", `/routes/${winnerRouteId}`, dispatcher);
   const r4 = await api("POST", "/routes", dispatcher, { reportIds: [A, B] });
   const assign4 = await api("POST", `/routes/${r4.body?.routeId}/assign`, dispatcher, { driverId: ids.driver });

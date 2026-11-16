@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: HAU
 /**
- * Regression checks para sa buong API: RBAC matrix, auth, reports, rate limit, at input validation.
+ * Regression checks para sa buong API: RBAC matrix, auth, reports, rate limit, input validation,
+ * at status rules (driver na may bukas na route, re-review ng rejected / duplicate).
  * Kada check naka-tali sa totoong route sa server/src/routes/.
  *
  * Usage (mula sa server/ folder, habang tumatakbo yung dev server sa kabilang terminal):
@@ -251,8 +252,18 @@ try {
     await seedReport(`[REG-DUP ${RUN}] Y`, "other", "unassessed", null, "submitted"),
     await seedReport(`[REG-DUP ${RUN}] Z`, "other", "unassessed", null, "submitted"),
   ];
+  // Para sa check 6a: isang dispatched na route na naka-assign sa tester driver (may isang stop).
+  // Diretso sa database, kaya walang notification o status history na nagagawa. Ibang landmark ulit.
+  const routeReport = await seedReport(`[REG-ROUTE ${RUN}]`, "other", "unassessed", "low", "assigned");
+  const openRoute = await client.query<{ route_id: string }>(
+    `INSERT INTO tbl_routes (dispatcher_id, total_distance_km, status) VALUES ($1, 0, 'dispatched') RETURNING route_id`,
+    [ids.dispatcher],
+  );
+  const openRouteId = openRoute.rows[0].route_id;
+  await client.query(`INSERT INTO tbl_route_stops (route_id, report_id, stop_sequence) VALUES ($1, $2, 1)`, [openRouteId, routeReport]);
+  await client.query(`INSERT INTO tbl_dispatch_assignments (route_id, driver_id) VALUES ($1, $2)`, [openRouteId, ids.driver]);
   await client.query("COMMIT");
-  console.log(`Tester run ${RUN}: ${ACCOUNTS.length} accounts and ${FILTER_SEED.length + 3} reports created. API: ${BASE}`);
+  console.log(`Tester run ${RUN}: ${ACCOUNTS.length} accounts, ${FILTER_SEED.length + 4} reports and 1 dispatched route created. API: ${BASE}`);
 
   const tokens = {} as Record<Role, string>;
   for (const role of ROLES) tokens[role] = await login(role);
@@ -541,6 +552,63 @@ try {
     "5b. bad query values (eps -1 / abc / repeated, from=0000-01-01, q with a NUL byte): all 400, a normal eps is still 200",
     badQueryCodes.every((code) => code === 400) && goodEps.status === 200,
     `statuses ${badQueryCodes.join(", ")}, eps=25 ${goodEps.status}`,
+  );
+
+  // ================= Check 6: Status rules (users.routes.ts, reports.routes.ts) =================
+  // Nasa unahan din ito ng check 4 sa code. Dapat pagkatapos ng check 3d (gamit ulit yung X, Y, Z).
+  // 6a. Driver na may bukas na route: bawal i-suspend / i-deactivate o palitan ng role (409).
+  const setStatus = (status: string) => api("PATCH", `/admin/users/${ids.driver}/status`, tokens.admin, { status });
+  const setRole = (role: string) => api("PATCH", `/admin/users/${ids.driver}/role`, tokens.admin, { role });
+  const driverRow = async () =>
+    (await client.query<{ account_status: string; user_role: string }>(
+      `SELECT account_status, user_role FROM tbl_users WHERE user_id = $1`,
+      [ids.driver],
+    )).rows[0];
+  const suspendBusy = await setStatus("suspended");
+  const deactivateBusy = await setStatus("deactivated");
+  const roleBusy = await setRole("citizen");
+  const activateBusy = await setStatus("active"); // pag-activate, laging pwede
+  const busyRow = await driverRow();
+  check(
+    "6a. driver with an open route: suspend 409, deactivate 409, role change 409, activate 200, account unchanged",
+    suspendBusy.status === 409 && deactivateBusy.status === 409 && roleBusy.status === 409 && activateBusy.status === 200 &&
+      busyRow?.account_status === "active" && busyRow?.user_role === "driver",
+    `suspend ${suspendBusy.status}, deactivate ${deactivateBusy.status}, role ${roleBusy.status}, activate ${activateBusy.status}, ` +
+      `account is ${busyRow?.account_status} ${busyRow?.user_role}`,
+  );
+  // Kapag tapos na yung route (diretso sa database, gaya ng setup), pwede na ulit. Ibinabalik din
+  // natin sa active pagkatapos para malinis.
+  await client.query(`UPDATE tbl_dispatch_assignments SET assignment_status = 'completed' WHERE route_id = $1`, [openRouteId]);
+  await client.query(`UPDATE tbl_routes SET status = 'completed' WHERE route_id = $1`, [openRouteId]);
+  const suspendFree = await setStatus("suspended");
+  const freeRow = await driverRow();
+  const reactivate = await setStatus("active");
+  check(
+    "6a. same driver after the route is completed: suspend 200, then activate 200",
+    suspendFree.status === 200 && freeRow?.account_status === "suspended" && reactivate.status === 200,
+    `suspend ${suspendFree.status} (account ${freeRow?.account_status}), activate ${reactivate.status}`,
+  );
+
+  // 6b. Rejected / duplicate na report, bawal nang i-review ulit (409). Pagkatapos ng 3d:
+  // X = duplicate, Z = submitted pa. Yung validated, pwede pa ring i-review ulit (same status).
+  const decide = (id: string, decision: string, verifiedSeverity = "low", duplicateOf?: string) =>
+    api("PATCH", `/reports/${id}/review`, tokens.dispatcher, { verifiedSeverity, decision, duplicateOf });
+  const statusOf = async (id: string) =>
+    (await client.query<{ status: string }>(`SELECT status FROM tbl_waste_reports WHERE report_id = $1`, [id])).rows[0]?.status;
+  const validateZ = await decide(Z, "validated");
+  const validateZAgain = await decide(Z, "validated", "medium"); // severity lang yung pinalitan
+  const rejectZ = await decide(Z, "rejected");
+  const reopenRejected = await decide(Z, "validated");
+  const rejectedToDuplicate = await decide(Z, "duplicate", "low", X);
+  const reopenDuplicate = await decide(X, "validated");
+  const [zNow, xNow] = [await statusOf(Z), await statusOf(X)];
+  check(
+    "6b. PATCH /reports/:id/review: validated twice 200 + 200, reject 200, then rejected -> validated / duplicate 409, duplicate -> validated 409, nothing changed",
+    validateZ.status === 200 && validateZAgain.status === 200 && rejectZ.status === 200 &&
+      reopenRejected.status === 409 && rejectedToDuplicate.status === 409 && reopenDuplicate.status === 409 &&
+      zNow === "rejected" && xNow === "duplicate",
+    `validate ${validateZ.status} + ${validateZAgain.status}, reject ${rejectZ.status}, rejected->validated ${reopenRejected.status}, ` +
+      `rejected->duplicate ${rejectedToDuplicate.status}, duplicate->validated ${reopenDuplicate.status}, Z is ${zNow}, X is ${xNow}`,
   );
 
   // ================= Check 4: Rate limit (auth.routes.ts, passwordLimiter) - LAGING HULI =================

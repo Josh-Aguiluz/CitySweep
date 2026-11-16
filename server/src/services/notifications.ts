@@ -17,6 +17,14 @@ export function statusMessage(reportId: string, status: string) {
 }
 
 /**
+ * Para sa na-skip na stop. Bumabalik sa "validated" yung report, pero nakakalito sa citizen yung
+ * "is now Validated" pagkatapos ng "Assigned" / "In Progress", kaya sariling message ito.
+ */
+export function skippedMessage(reportId: string) {
+  return `Collection for report #${reportId.slice(0, 8)} was postponed. The report is back in the queue for the next route.`;
+}
+
+/**
  * Inserts a "Ticket Status Updates" notification for the report's citizen.
  * Pass a transaction client as `db` to make it part of that transaction.
  */

@@ -4,15 +4,25 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool, query } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
-import { statusMessage } from "../services/notifications.js";
+import { skippedMessage, statusMessage } from "../services/notifications.js";
 import { resolvePhotoUrls } from "../services/storage.js";
 
 /** Routes & Dispatch + Driver endpoints + dashboard stats. */
 export const dispatchRouter = Router();
 dispatchRouter.use(requireAuth);
 
-/** Changes a report's status inside a transaction: history row + citizen notification. */
-async function setReportStatus(client: PoolClient, reportId: string, newStatus: string, userId: string) {
+/**
+ * Changes a report's status inside a transaction: history row + citizen notification.
+ * `message` = text ng notification. Default yung karaniwang "is now <status>"; yung skip lang ang
+ * nagpapasa ng sarili niyang message.
+ */
+async function setReportStatus(
+  client: PoolClient,
+  reportId: string,
+  newStatus: string,
+  userId: string,
+  message: string = statusMessage(reportId, newStatus),
+) {
   const cur = await client.query(`SELECT status FROM tbl_waste_reports WHERE report_id = $1 FOR UPDATE`, [reportId]);
   const old = cur.rows[0]?.status as string | undefined;
   if (!old || old === newStatus) return;
@@ -24,7 +34,7 @@ async function setReportStatus(client: PoolClient, reportId: string, newStatus: 
   await client.query(
     `INSERT INTO tbl_notifications (user_id, report_id, type, message)
      SELECT citizen_id, report_id, 'status_update', $2 FROM tbl_waste_reports WHERE report_id = $1`,
-    [reportId, statusMessage(reportId, newStatus)],
+    [reportId, message],
   );
 }
 
@@ -541,7 +551,10 @@ dispatchRouter.patch("/driver/stops/:id", requireRole("driver"), async (req, res
     // route. Dati naiiwan siyang "assigned" / "in_progress" habambuhay.
     // Pwede na siyang isama agad sa bagong draft route kahit bukas pa itong route: hindi na binibilang
     // ng POST /routes yung skipped na stop bilang "nasa open route".
-    if (body.data.status === "skipped") await setReportStatus(client, stop.report_id, "validated", userId);
+    // Sariling message yung notification dito ("postponed", hindi "is now Validated"). Same type pa rin.
+    if (body.data.status === "skipped") {
+      await setReportStatus(client, stop.report_id, "validated", userId, skippedMessage(stop.report_id));
+    }
 
     // Assignment / route progress
     const left = await client.query(

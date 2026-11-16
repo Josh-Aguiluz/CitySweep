@@ -1,9 +1,11 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { query } from "../db.js";
+import type { PoolClient } from "pg";
+import { pool, query } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { logAudit } from "../services/audit.js";
+import type { UserRole } from "../types.js";
 
 /** Admin: Record Management (Table 2) + audit logs. */
 export const usersRouter = Router();
@@ -17,6 +19,34 @@ usersRouter.get("/users", async (_req, res) => {
   res.json(rows);
 });
 
+// ---------- Driver na may bukas na route ----------
+// Dati pwedeng i-suspend / i-deactivate o palitan ng role yung driver kahit may dispatched na route pa
+// siya. Naiipit tuloy yung route: hindi na makapag-update yung driver, at hindi na rin mabura o
+// ma-reassign yung dispatched na route, kaya "assigned" / "in_progress" habambuhay yung mga report.
+// Ngayon 409 muna hanggang hindi tapos yung route niya.
+const DRIVER_BUSY_ERROR = "This driver still has an open route. Reassign or finish their route first.";
+
+/**
+ * Nilo-lock yung row ng user para sa buong transaction. Same row ito na nilo-lock ng
+ * POST /routes/:id/assign, kaya hindi makakasingit yung bagong assignment habang chine-check natin.
+ */
+async function lockUser(client: PoolClient, userId: string): Promise<{ user_role: UserRole } | undefined> {
+  const { rows } = await client.query<{ user_role: UserRole }>(
+    `SELECT user_role FROM tbl_users WHERE user_id = $1 FOR UPDATE`,
+    [userId],
+  );
+  return rows[0];
+}
+
+/** "Bukas" = may assignment na hindi pa completed (assigned o in_progress). Same rule sa assign. */
+async function driverHasOpenRoute(client: PoolClient, userId: string): Promise<boolean> {
+  const open = await client.query(
+    `SELECT 1 FROM tbl_dispatch_assignments WHERE driver_id = $1 AND assignment_status <> 'completed' LIMIT 1`,
+    [userId],
+  );
+  return open.rows.length > 0;
+}
+
 // PATCH /api/admin/users/:id/status — Suspend / Activate buttons in the admin table
 usersRouter.patch("/users/:id/status", async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
@@ -28,13 +58,33 @@ usersRouter.patch("/users/:id/status", async (req, res) => {
   if (id.data.toLowerCase() === req.user!.userId.toLowerCase() && status !== "active") {
     return res.status(403).json({ error: "You cannot suspend or deactivate your own account" });
   }
-  const { rowCount } = await query(`UPDATE tbl_users SET account_status = $2, updated_at = NOW() WHERE user_id = $1`, [
-    id.data,
-    status,
-  ]);
-  if (!rowCount) return res.status(404).json({ error: "User not found" });
-  await logAudit(req.user!.userId, `user_${status}`, "user", id.data);
-  res.json({ ok: true });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const target = await lockUser(client, id.data);
+    if (!target) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "User not found" });
+    }
+    // Pag-activate lang yung laging pwede (yun yung paraan para maituloy ulit ng driver yung route niya).
+    // Yung suspend / deactivate, bawal habang may bukas pa siyang route.
+    if (status !== "active" && target.user_role === "driver" && (await driverHasOpenRoute(client, id.data))) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: DRIVER_BUSY_ERROR });
+    }
+    await client.query(`UPDATE tbl_users SET account_status = $2, updated_at = NOW() WHERE user_id = $1`, [
+      id.data,
+      status,
+    ]);
+    await logAudit(req.user!.userId, `user_${status}`, "user", id.data, client);
+    await client.query("COMMIT");
+    return res.json({ ok: true });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
 });
 
 // POST /api/admin/users — create dispatcher / driver / admin accounts (citizens self-register)
@@ -72,13 +122,32 @@ usersRouter.patch("/users/:id/role", async (req, res) => {
     return res.status(403).json({ error: "You cannot change your own role" });
   }
 
-  const { rowCount } = await query(`UPDATE tbl_users SET user_role = $2, updated_at = NOW() WHERE user_id = $1`, [
-    id.data,
-    role.data,
-  ]);
-  if (!rowCount) return res.status(404).json({ error: "User not found" });
-  await logAudit(req.user!.userId, `role_changed_${role.data}`, "user", id.data);
-  res.json({ ok: true });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const target = await lockUser(client, id.data);
+    if (!target) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "User not found" });
+    }
+    // Kapag inalis sa pagiging driver habang may bukas pang route, wala nang makakapag-update ng stops.
+    if (target.user_role === "driver" && role.data !== "driver" && (await driverHasOpenRoute(client, id.data))) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: DRIVER_BUSY_ERROR });
+    }
+    await client.query(`UPDATE tbl_users SET user_role = $2, updated_at = NOW() WHERE user_id = $1`, [
+      id.data,
+      role.data,
+    ]);
+    await logAudit(req.user!.userId, `role_changed_${role.data}`, "user", id.data, client);
+    await client.query("COMMIT");
+    return res.json({ ok: true });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
 });
 
 usersRouter.get("/audit-logs", async (_req, res) => {
