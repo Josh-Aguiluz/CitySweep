@@ -79,8 +79,12 @@ function NewRouteForm() {
         const bad = invalidIdsFrom(e);
         const list = bad.length ? ` Problem reports: ${bad.map(shortId).join(", ")}.` : "";
         const head = /[.!]$/.test(e.message) ? e.message : `${e.message}.`;
-        setFormError(`${head}${list} The list below was refreshed; review your selection.`);
+        setFormError(`${head}${list} They were unchecked and the list below was refreshed; review your selection.`);
         await load(false);
+        // Yung report na nasa draft route na ng iba, "validated" pa rin kaya nasa listahan pa rin siya
+        // pagka-refresh at naka-check pa. Dati 409 ulit nang 409 hangga't hindi hinahanap isa-isa,
+        // kaya tinatanggal na natin sila sa selection.
+        if (bad.length) setSelected((prev) => new Set([...prev].filter((id) => !bad.includes(id))));
       } else {
         setFormError(e instanceof ApiError ? e.message : "Could not create the route. Please try again.");
       }

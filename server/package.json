@@ -17,6 +17,7 @@
     "perf:cleanup": "tsx scripts/perf-cleanup.ts",
     "perf:test": "tsx scripts/perf-test.ts",
     "cleanup:tester": "tsx scripts/cleanup-tester-data.ts",
+    "cleanup:apitest": "tsx scripts/cleanup-api-test-reports.ts",
     "check:routes": "tsx scripts/route-state-checks.ts"
   },
   "dependencies": {

@@ -68,9 +68,45 @@ function normalize(raw: unknown): QueuedReport {
 }
 
 /** Lahat ng nasa phone, kahit kaninong account. Dito lang sa file na ito ginagamit. */
+// Para isang beses lang mag-log kapag sira yung naka-save na queue (tinatawag kasi nang madalas yung readAll).
+let warnedCorrupt = false;
+function warnCorruptOnce(what: string) {
+  if (warnedCorrupt) return;
+  warnedCorrupt = true;
+  console.warn(`Offline queue: ${what}. Starting from what could be read.`);
+}
+
 async function readAll(): Promise<QueuedReport[]> {
   const raw = await AsyncStorage.getItem(QUEUE_KEY);
-  return raw ? (JSON.parse(raw) as unknown[]).map(normalize) : [];
+  if (!raw) return [];
+  // Kapag sira yung JSON (hal. naputol yung pag-save nung namatay yung app), dati nagta-throw dito at
+  // hindi na gumagana yung buong queue: hindi na makapag-submit kahit bagong report. Ngayon, empty
+  // queue na lang ang balik para tuloy pa rin yung app.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    warnCorruptOnce("saved queue is not valid JSON");
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    warnCorruptOnce("saved queue is not a list");
+    return [];
+  }
+  // Yung sirang item lang ang nilalaktawan, hindi yung buong queue.
+  const queue: QueuedReport[] = [];
+  for (const entry of parsed) {
+    try {
+      const item = normalize(entry);
+      if (typeof item.clientUuid !== "string" || !Array.isArray(item.draft?.photos) || !Array.isArray(item.uploadedPaths)) {
+        throw new Error("bad_item");
+      }
+      queue.push(item);
+    } catch {
+      warnCorruptOnce("a saved report could not be read and was skipped");
+    }
+  }
+  return queue;
 }
 
 function ownedBy(queue: QueuedReport[], userId: string | null): QueuedReport[] {

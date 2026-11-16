@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -10,11 +10,11 @@ import { ConfirmDialog } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/AsyncState";
 import { MapView } from "@/components/map/MapViewDynamic";
-import { ApiError, assignRoute, getDrivers, getRoute } from "@/lib/api";
+import { ApiError, assignRoute, deleteRoute, getDrivers, getRoute, removeRouteStop } from "@/lib/api";
 import { distanceText, formatDateTime } from "@/lib/format";
 import { parseRouteLine, shortId } from "@/lib/mappers";
 import { CATEGORY_LABEL, SEVERITY_LABEL } from "@/lib/types";
-import type { ApiDriver, ApiRoute, ApiRouteDetail, StopStatus } from "@/lib/types";
+import type { ApiDriver, ApiRoute, ApiRouteDetail, ApiRouteStop, StopStatus } from "@/lib/types";
 import styles from "@/components/ui/data.module.css";
 
 function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Promise<void> }) {
@@ -34,7 +34,9 @@ function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Pr
   }, []);
   useEffect(() => { loadDrivers(); }, [loadDrivers]);
 
-  const chosen = drivers?.find((d) => d.user_id === driverId) ?? null;
+  // Yung driver na may open route pa, 409 ("Driver already has an open route") sa server kapag
+  // in-assign. Dati sinasabi ng UI na pwede pa rin, kaya ngayon hindi na siya mapipili.
+  const chosen = drivers?.find((d) => d.user_id === driverId && !d.has_active_route) ?? null;
 
   async function submit() {
     if (submitting || !chosen) return;
@@ -47,7 +49,14 @@ function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Pr
       setSubmitting(false);
     } catch (e) {
       setConfirmOpen(false);
-      setFormError(e instanceof ApiError ? e.message : "Could not assign the driver. Please try again.");
+      // Kapag may report na hindi na "validated" (hal. na-reject habang draft pa), kasama sa 409 yung
+      // invalidReportIds. Ipinapakita natin para alam ng dispatcher kung aling stop ang aalisin.
+      const body = e instanceof ApiError ? (e.body as { invalidReportIds?: unknown } | null) : null;
+      const bad = Array.isArray(body?.invalidReportIds)
+        ? body.invalidReportIds.filter((x): x is string => typeof x === "string")
+        : [];
+      const which = bad.length ? ` Problem reports: ${bad.map(shortId).join(", ")}.` : "";
+      setFormError(e instanceof ApiError ? `${e.message}${which}` : "Could not assign the driver. Please try again.");
       if (e instanceof ApiError && e.status === 409) await onChanged();
       loadDrivers();
       setDriverId("");
@@ -70,14 +79,12 @@ function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Pr
               >
                 <option value="" disabled>Select a driver</option>
                 {drivers.map((d) => (
-                  <option key={d.user_id} value={d.user_id}>
-                    {d.full_name}{d.has_active_route ? " (on a route)" : ""}
+                  <option key={d.user_id} value={d.user_id} disabled={d.has_active_route}>
+                    {d.full_name}{d.has_active_route ? " (on a route, not available)" : ""}
                   </option>
                 ))}
               </select>
-              {chosen?.has_active_route && (
-                <p className={styles.warn}>{chosen.full_name} already has an active route. Assigning another is allowed but not recommended.</p>
-              )}
+              <p className={styles.note}>A driver who is still on a route cannot take another one until it is completed.</p>
               <div>
                 <Button disabled={!chosen || submitting} onClick={() => setConfirmOpen(true)}>Assign Driver</Button>
               </div>
@@ -97,9 +104,6 @@ function AssignCard({ route, onChanged }: { route: ApiRoute; onChanged: () => Pr
         <p style={{ margin: 0 }}>
           Assign route {shortId(route.route_id)} to <strong>{chosen?.full_name}</strong>? The route will be dispatched.
         </p>
-        {chosen?.has_active_route && (
-          <p className={styles.warn}>This driver is already on an active route. The server does not block this; confirm only if it is intended.</p>
-        )}
       </ConfirmDialog>
     </Card>
   );
@@ -120,6 +124,13 @@ export default function RouteDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Draft cleanup: yung stop na aalisin (nasa confirm dialog), kung binubura yung buong route,
+  // at kung may request pang tumatakbo (para hindi ma-double submit).
+  const router = useRouter();
+  const [removing, setRemoving] = useState<ApiRouteStop | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(async (showSpinner: boolean) => {
     if (showSpinner) { setRoute(null); setLoaded(false); }
@@ -138,6 +149,39 @@ export default function RouteDetailPage() {
   useEffect(() => { void load(true); }, [load]);
 
   const line = useMemo(() => parseRouteLine(route?.route_geojson ?? null), [route]);
+
+  // Alisin yung isang stop sa draft (DELETE /routes/:id/stops/:stopId), tapos kunin ulit yung route
+  // kasi nag-iba na yung stop order, linya at distance.
+  async function confirmRemoveStop() {
+    if (!route || !removing || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await removeRouteStop(route.route_id, removing.stop_id);
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "Could not remove the stop. Please try again.");
+    }
+    // Kahit pumalya (hal. 409 kasi na-dispatch na pala), i-reload para totoo yung nakikita.
+    await load(false);
+    setRemoving(null);
+    setBusy(false);
+  }
+
+  // Burahin yung buong draft (DELETE /routes/:id). Pwede na ulit isama sa ibang route yung mga report niya.
+  async function confirmDeleteRoute() {
+    if (!route || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await deleteRoute(route.route_id);
+      router.replace("/dispatcher/routes");
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "Could not delete the route. Please try again.");
+      await load(false); // 404 = nabura na ng iba, 409 = hindi na draft
+      setDeleting(false);
+      setBusy(false);
+    }
+  }
 
   const back = <Link href="/dispatcher/routes" className={styles.link}><ArrowLeft size={15} style={{ verticalAlign: -2 }} /> Back to Routes</Link>;
 
@@ -161,6 +205,7 @@ export default function RouteDetailPage() {
     <div className={`${styles.stack} ${styles.narrow}`}>
       {back}
       {error && <Card><ErrorState message={error} onRetry={() => void load(false)} /></Card>}
+      {actionError && <p className={styles.err} role="alert">{actionError}</p>}
 
       <Card>
         <SectionTitle title={`Route ${shortId(route.route_id)}`} />
@@ -206,7 +251,10 @@ export default function RouteDetailPage() {
           <div className={styles.scroll}>
             <table className={styles.table}>
               <thead>
-                <tr><th>#</th><th>Report</th><th>Category</th><th>Severity</th><th>Landmark</th><th>Stop status</th></tr>
+                <tr>
+                  <th>#</th><th>Report</th><th>Category</th><th>Severity</th><th>Landmark</th><th>Stop status</th>
+                  {route.status === "draft" && <th />}
+                </tr>
               </thead>
               <tbody>
                 {route.stops.map((s) => (
@@ -217,6 +265,12 @@ export default function RouteDetailPage() {
                     <td>{SEVERITY_LABEL[s.severity ?? "unassessed"] ?? "Unassessed"}</td>
                     <td className={styles.muted}>{s.landmark || "—"}</td>
                     <td><span className={`${styles.tag} ${STOP_STATUS[s.stop_status]?.tag ?? ""}`}>{STOP_STATUS[s.stop_status]?.label ?? s.stop_status}</span></td>
+                    {route.status === "draft" && (
+                      <td>
+                        {/* Bawal alisin yung last stop (409 sa server), i-delete na lang yung route. */}
+                        <Button variant="secondary" size="sm" disabled={busy || total <= 1} onClick={() => setRemoving(s)}>Remove</Button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -226,6 +280,49 @@ export default function RouteDetailPage() {
       </Card>
 
       {route.status === "draft" && <AssignCard route={route} onChanged={() => load(false)} />}
+
+      {route.status === "draft" && (
+        <Card>
+          <SectionTitle title="Delete draft route" />
+          <div className={styles.cardPad} style={{ paddingInline: 0, paddingBottom: 0 }}>
+            <p className={styles.note}>
+              Deleting this draft frees its reports so they can be put on another route. Only draft routes can be deleted.
+            </p>
+            <div>
+              <Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete draft route</Button>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      <ConfirmDialog
+        open={removing !== null}
+        title="Remove this stop?"
+        confirmLabel="Remove stop"
+        danger
+        busy={busy}
+        onConfirm={() => void confirmRemoveStop()}
+        onCancel={() => setRemoving(null)}
+      >
+        <p style={{ margin: 0 }}>
+          Stop {removing?.stop_sequence} (report {removing ? shortId(removing.report_id) : ""}) will be removed from this
+          draft route. The remaining stops are renumbered.
+        </p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={deleting}
+        title="Delete this draft route?"
+        confirmLabel="Delete route"
+        danger
+        busy={busy}
+        onConfirm={() => void confirmDeleteRoute()}
+        onCancel={() => setDeleting(false)}
+      >
+        <p style={{ margin: 0 }}>
+          Route {shortId(route.route_id)} and its {total} stop{total === 1 ? "" : "s"} will be deleted. This cannot be undone.
+        </p>
+      </ConfirmDialog>
     </div>
   );
 }

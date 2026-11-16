@@ -174,6 +174,15 @@ export const assignRoute = (routeId: string, driverId: string) =>
     method: "POST",
     body: JSON.stringify({ driverId }),
   });
+// Draft route lang ang pwedeng galawin dito. 409 kapag dispatched/completed na, or kapag last stop na
+// yung inaalis (i-delete na lang yung buong route sa ganun).
+export const deleteRoute = (routeId: string) =>
+  api<{ ok: true }>(`/routes/${encodeURIComponent(routeId)}`, { method: "DELETE" });
+export const removeRouteStop = (routeId: string, stopId: string) =>
+  api<{ ok: true; stopCount: number }>(
+    `/routes/${encodeURIComponent(routeId)}/stops/${encodeURIComponent(stopId)}`,
+    { method: "DELETE" },
+  );
 
 export const getNotifications = () => api<ApiNotification[]>("/notifications");
 export const markNotificationRead = (id: string) =>
