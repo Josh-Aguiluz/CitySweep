@@ -117,6 +117,12 @@ Requirement IDs refer to the manuscript (Table 2 functional, Table 3 non-functio
 - [ ] AI fallback tests: bad API key, forced delay > 10 s, malformed response, offline submit
 - [ ] JWT expiry + RBAC black-box tests (citizen cannot read others' reports, etc.)
 - [ ] Offline disconnect/reconnect test
+- [ ] **Phone test focus — offline queue** (the 5 manual scenarios most likely to expose a remaining queue bug; real Android phone, real API + bucket):
+  - [ ] 1. Kill mid-upload — airplane mode on, submit a report with 3 photos, airplane mode off, force-close the app while "Photos uploaded" shows 1/3 or 2/3, reopen. Expect: it resumes from the saved count, the item leaves the queue, and My Reports shows exactly **one** report with 3 photos. *(not yet run)*
+  - [ ] 2. Lost response — submit online and switch to airplane mode the moment the last photo finishes (while `POST /reports` is in flight), then reconnect. Expect: the item is sent on reconnect, no duplicate report on the server (same `clientUuid`), nothing left in the queue. *(not yet run)*
+  - [ ] 3. Two accounts, one phone — as user A queue 2 reports offline, log out, log in as user B while still offline, queue 1 report, reconnect. Expect: only B's report syncs and shows under B; A's 2 are hidden and unsent until A logs in again, then they sync under A. *(not yet run)*
+  - [ ] 4. Server down with Wi-Fi up — stop the API server, submit a report (stays "Queued"), start the server again **without** touching Wi-Fi or the app. Expect: it syncs by itself within about a minute (60 s retry timer), without pressing "Retry now". Also check that a request never spins longer than about 30 s. *(not yet run)*
+  - [ ] 5. Session expires with items queued — queue 2 reports offline, wait until the token is past `JWT_EXPIRES_IN`, reconnect. Expect: back to Login, both items still on the phone (marked "Please log in again"), and both sync after logging in again. Extra: press Log Out while a sync is running and check the app stays logged out after restarting it. *(not yet run)*
 - [ ] Browser tests: Chrome, Edge, Firefox
 - [ ] UAT builds for citizens (30), dispatchers (2), drivers (3); ISO/IEC 25010 checklist for 5 IT experts + admin
 

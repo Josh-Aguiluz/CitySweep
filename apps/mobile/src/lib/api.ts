@@ -20,6 +20,7 @@ export class ApiError extends Error {
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:4000/api";
 const TOKEN_KEY = "cs_token";
 const REFRESH_TIMEOUT_MS = 8000;
+const REQUEST_TIMEOUT_MS = 30000;
 
 // ---------- Token storage (expo-secure-store) ----------
 // Naka-encrypt sa phone yung token (Keystore sa Android), hindi na sa plain AsyncStorage.
@@ -162,6 +163,9 @@ function refreshToken(current: string): Promise<string | null> {
         if (!res.ok) return current;
         const body = (await res.json()) as { token?: string };
         if (!body.token) return current;
+        // Kapag nag-log out or nagpalit ng account habang hinihintay yung refresh, wag nang i-save
+        // yung bagong token. Kung hindi, babalik yung login ng dating user kahit naka-log out na.
+        if (cachedToken !== current) return null;
         await storeToken(body.token);
         return body.token;
       } catch {
@@ -192,7 +196,8 @@ async function validToken(quiet = false): Promise<string | null> {
   if (left > refreshWindow) return token;
 
   const fresh = await refreshToken(token);
-  if (fresh === null) {
+  // Yung token na ni-refresh pa rin ba ang naka-save? Kapag iba na (bagong login), wag burahin yung bago.
+  if (fresh === null && (await getToken()) === token) {
     // quiet = galing sa startup check, yung index screen na ang bahalang mag-redirect.
     if (quiet) await storeToken(null).catch(() => {});
     else await clearSession(true);
@@ -208,23 +213,35 @@ export async function restoreSession(): Promise<boolean> {
 // ---------- Requests ----------
 async function request<T>(path: string, init: RequestInit, withAuth: boolean): Promise<T> {
   const token = withAuth ? await validToken() : null;
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.headers as Record<string, string>),
-    },
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    // 401 kahit may token = expired na or na-suspend yung account. Burahin na yung login.
-    if (res.status === 401 && token) await clearSession(true);
-    // Minsan object yung error (validation details), kaya string lang ang ginagamit na message.
-    const message = typeof body.error === "string" ? body.error : `Request failed (${res.status})`;
-    throw new ApiError(message, res.status, body);
+  // Walang default na timeout yung fetch sa React Native. Kapag nag-hang yung request (mahina yung
+  // signal), hindi na matatapos yung flush ng offline queue at haharangan niya lahat ng susunod.
+  // Kaya pinuputol natin. Walang HTTP status yung error nito, kaya "retry later" sa queue.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers as Record<string, string>),
+      },
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      // 401 kahit may token = expired na or na-suspend yung account. Burahin na yung login.
+      // Pero kung iba na yung naka-save na token (may bagong nag-login habang nasa byahe yung
+      // request na ito), wag galawin yung bagong session.
+      if (res.status === 401 && token && (await getToken()) === token) await clearSession(true);
+      // Minsan object yung error (validation details), kaya string lang ang ginagamit na message.
+      const message = typeof body.error === "string" ? body.error : `Request failed (${res.status})`;
+      throw new ApiError(message, res.status, body);
+    }
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json() as Promise<T>;
 }
 
 export function api<T>(path: string, init: RequestInit = {}): Promise<T> {

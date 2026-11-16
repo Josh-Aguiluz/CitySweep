@@ -22,6 +22,7 @@ import { PhotoError, UploadError, uploadPhoto } from "./photoUpload";
 import type { QueuedReport, ReportDraft } from "./types";
 
 const QUEUE_KEY = "cs_report_queue";
+const RETRY_EVERY_MS = 60 * 1000; // gaano kadalas uulitin yung sync kapag may naiwang "queued"
 // Dito kinokopya yung photos ng naka-queue na report. Yung galing sa camera nasa cache folder,
 // na pwedeng burahin ng phone anytime, kaya nililipat natin sa documents folder.
 const PHOTO_DIR = `${FileSystem.documentDirectory ?? ""}report-queue/`;
@@ -276,7 +277,19 @@ export function startAutoSync() {
   const stopLogout = onSessionCleared(() => {
     notify().catch(() => {});
   });
+  // Yung NetInfo listener, tumatakbo lang kapag nagbago yung connection. Kapag may net naman pero
+  // pumalya yung sync (down yung server, 429, timeout), walang mag-uulit hangga't hindi pinipindot
+  // yung "Retry now". Kaya chine-check natin paminsan-minsan kung may "queued" pa, tapos ulit.
+  // Yung "failed" items hindi dahilan para umulit (kailangan muna silang tingnan ng user).
+  const retryTimer = setInterval(() => {
+    (async () => {
+      if (!(await getQueue()).some((q) => q.status === "queued")) return;
+      const net = await NetInfo.fetch();
+      if (net.isConnected && net.isInternetReachable !== false) await flushQueue();
+    })().catch(() => {});
+  }, RETRY_EVERY_MS);
   return () => {
+    clearInterval(retryTimer);
     stopNet();
     stopLogin();
     stopLogout();
